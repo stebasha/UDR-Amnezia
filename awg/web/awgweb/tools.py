@@ -421,7 +421,7 @@ def autotune_tick():
             write_secure(TUNE_LOG, "%s автоподбор %s: %s дольше %d мин\n" % (time.strftime("%F %T"), t, why, after // 60), 0o600)
             rc, o = run(["systemd-run", "--unit=awg-tune", "--collect", "--quiet", "--setenv=DD=" + DD, "--setenv=STATEF=" + STATEF,
                          "-p", "StandardOutput=append:" + TUNE_LOG, "-p", "StandardError=append:" + TUNE_LOG, "/bin/bash", "-c",
-                         '"$0" "$@"; rc=$?; echo "[код $rc]"; exit $rc', os.path.join(DD, "obfs-tune.sh"), "run", t, "client", "5"], timeout=20)
+                         '"$0" "$@"; rc=$?; echo "[код $rc]"; exit $rc', os.path.join(DD, "obfs-tune.sh"), "run", t, "client", "7"], timeout=20)
             last[t] = t0
             if rc == 0:
                 st["run"] = {"tunnel": t, "ts": t0}

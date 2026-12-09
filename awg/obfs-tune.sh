@@ -67,8 +67,8 @@ measure(){
       fi
     done
   done
+  [ "$https_ok" -ge 2 ] && [ $((https_ok*2)) -ge "$https_n" ] || return 0
   https_loss=$(( (https_n-https_ok)*100/https_n ))
-  [ "$https_ok" -ge 3 ] || return 0
   M_OK=1
   out=$(ping -I "$t" -c 10 -i 0.2 -W 1 -q 1.1.1.1 2>/dev/null)
   M_LOSS=$(echo "$out" | awk '/packet loss/{for(k=1;k<=NF;k++) if($k ~ /%/){gsub("%","",$k); print int($k); exit}}'); M_LOSS=${M_LOSS:-100}
@@ -88,13 +88,31 @@ measure(){
     M_MBPS=$(awk -v b="${c:-0}" 'BEGIN{printf "%.1f", b*8/1000000}')
   fi
   # Потери важнее скорости: быстрый набор с потерями не должен выиграть за счёт одного замера.
-  M_SCORE=$(awk -v l="$M_LOSS" -v r="$M_RTT" -v h="$M_HS" -v s="$M_MBPS" 'BEGIN{penalty=r/10+(h>3?(h-3)*2:0); if (penalty>40) penalty=40; if (s>200) s=200; printf "%d", (100-l)*100+41-penalty+s/25}')
+  M_SCORE=$(awk -v l="$M_LOSS" -v r="$M_RTT" -v h="$M_HS" -v s="$M_MBPS" 'BEGIN{penalty=r/10+(h>3?(h-3)*2:0); if (penalty>40) penalty=40; if (s>200) s=200; printf "%d", (100-l)*200+41-penalty+s/2}')
 }
-gen_client(){  # набор i: сначала знакомые разные по размеру, дальше случайные
+gen_client(){  # после исходных вариантов чередуем поиск рядом с лидером и новые варианты
+  local i=$1 jc jmin jmax step best
+  if [ "$i" -ge 6 ] && [ $((i % 2)) -eq 0 ]; then
+    best=$(awk -F '\t' '!/^#/ && $2==1 && (!best || $7>score) {best=$8; score=$7} END{print best}' "$RES.new")
+    if [[ $best =~ ^Jc=([1-9][0-9]?)\ Jmin=([1-9][0-9]{0,3})\ Jmax=([1-9][0-9]{0,3})$ ]]; then
+      jc=${BASH_REMATCH[1]}; jmin=${BASH_REMATCH[2]}; jmax=${BASH_REMATCH[3]}
+      if [ "$jmax" -gt "$jmin" ] && [ "$jmax" -le 1280 ]; then
+        step=$(( (jmax-jmin)/2 ))
+        case "$i" in
+          6) jmax=$((jmax-step));;
+          8) jmax=$((jmax+step)); [ "$jmax" -le 1280 ] || jmax=1280;;
+          10) [ "$jc" -le 1 ] || jc=$((jc-1));;
+          12) [ "$jc" -ge 12 ] || jc=$((jc+1));;
+        esac
+        local candidate="Jc=$jc Jmin=$jmin Jmax=$jmax"
+        if ! cut -f8 "$RES.new" | grep -Fxq "$candidate"; then echo "$candidate"; return; fi
+      fi
+    fi
+  fi
   case "$1" in
     1) echo "Jc=3 Jmin=10 Jmax=50";; 2) echo "Jc=4 Jmin=40 Jmax=70";; 3) echo "Jc=6 Jmin=50 Jmax=200";;
     4) echo "Jc=8 Jmin=64 Jmax=512";; 5) echo "Jc=10 Jmin=100 Jmax=1000";;
-    *) local jc jmin jmax; jc=$(shuf -i 3-12 -n 1); jmin=$(shuf -i 10-200 -n 1); jmax=$(( jmin + $(shuf -i 20-800 -n 1) )); [ "$jmax" -gt 1280 ] && jmax=1280
+    *) jc=$(shuf -i 3-12 -n 1); jmin=$(shuf -i 10-200 -n 1); jmax=$(( jmin + $(shuf -i 20-800 -n 1) )); [ "$jmax" -gt 1280 ] && jmax=1280
        echo "Jc=$jc Jmin=$jmin Jmax=$jmax";;
   esac
 }

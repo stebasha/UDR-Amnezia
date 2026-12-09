@@ -9,7 +9,7 @@
       const first = (r.tunnels.find((t) => !t.active) || {}).name;
       const sel = el('select', { class: 'input' }, r.tunnels.map((t) => el('option', { value: t.name, selected: t.name === first }, lab(t))));
       const mode = el('select', { class: 'input' });
-      const cnt = el('input', { class: 'input mono', value: '5', inputmode: 'numeric' });
+      const cnt = el('input', { class: 'input mono', value: '7', inputmode: 'numeric' });
       const act = el('input', { type: 'checkbox' });
       const fillMode = () => {
         const t = r.tunnels.find((x) => x.name === sel.value) || {};

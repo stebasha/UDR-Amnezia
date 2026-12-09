@@ -55,7 +55,7 @@ cp $DD/backup.conf $T/bk0
 ck "client: подбор прошёл, текущий + 6 наборов в tune.tsv" '[ $rc = 0 ] && [ "$(grep -vc "^#" $DD/tune.tsv)" = 7 ] && head -n1 $DD/tune.tsv | grep -q "^# awgbackup	client"' || cat $T/r1
 ck "client: Jc 10 (набор 5) провайдер режет — «не работает», оценка 0" 'awk -F"\t" "\$1==5" $DD/tune.tsv | grep -q "^5	0	"'
 ck "client: один HTTPS-узел не отвечает: набор работает, частичные потери учтены" 'awk -F"\t" "\$1==1" $DD/tune.tsv | awk -F"\t" "\$2==1 && \$4==33 && \$5==20 && \$6>0 && \$7>0" | grep -q .'
-ck "client: лучший — самый быстрый рабочий (Jmax 50)" 'grep -q "лучший набор №1 " $T/r1'
+ck "client: перебор уточняет лучший набор (Jmax 30)" 'grep -q "лучший набор №6 .*Jmax=30" $T/r1'
 ck "client: в конце исходный конфиг на месте, сервер не трогался" 'cmp -s $DD/backup.conf $T/bk0 && cmp -s $STUB/applied.awgbackup $T/bk0 && [ ! -e $STUB/vps.log ] && [ ! -e $DD/backup.conf.pre-tune ]'
 ck "client: S1/S2/H не менялись ни в одном наборе" '! awk -F"\t" "!/^#/ {print \$8}" $DD/tune.tsv | grep -q -E "S1|H1"'
 ck "события" 'grep -q "|tune|подбор обфускации awgbackup: начат" $DD/events.log && grep -q "лучший №1" $DD/events.log'
