@@ -16,7 +16,21 @@ case "$1 $2" in
   "-4 route") [ "$3" = show ] && cat "$S/rt-$5" 2>/dev/null; exit 0;;
   "-4 -o") [ "$3 $4" = "addr show" ] && echo "9: $6    inet 10.9.0.$(( ${#6} % 200 ))/32 scope global $6"; exit 0;;
   "-6 -o") [ "$3 $4" = "addr show" ] && [ -e "$S/v6/$6" ] && echo "9: $6    inet6 fd00::${#6}/128 scope global"; exit 0;;
-  "-6 route") echo "$*" >> "$S/routes6.log"; exit 0;;
+  "-6 route")
+    echo "$*" >> "$S/routes6.log"
+    f=$S/rt6-${!#}
+    case "$3 $4" in
+      "show table") [ ! -f "$f" ] || cat "$f";;
+      "replace unreachable") grep -Fxq 'unreachable default metric 200' "$f" 2>/dev/null || echo 'unreachable default metric 200' >> "$f";;
+      "replace default")
+         [ ! -e "$S/reject-route6/$6" ] || exit 2
+         sed -i '/^default dev /d' "$f" 2>/dev/null
+         echo "default dev $6 metric $8" >> "$f";;
+      "del default")
+         if [ "$5" = dev ]; then sed -i "/^default dev $6 /d" "$f" 2>/dev/null
+         else sed -i '/^default dev /d' "$f" 2>/dev/null; fi;;
+    esac
+    exit 0;;
   "-6 rule") [ "$3" = show ] && cat "$S/rule6" 2>/dev/null; [ "$3" = add ] && echo "$*" >> "$S/rule6.log"; [ "$3" = del ] && echo "$*" >> "$S/rule6-del.log"; exit 0;;
 esac
 exit 0

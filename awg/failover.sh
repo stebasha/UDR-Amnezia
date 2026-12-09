@@ -175,7 +175,7 @@ check(){
   # из туннеля за проход пришло ≥ CHECK_RX_MIN байт (это не keepalive: тот ~100 байт) — сервер отвечает, канал жив;
   # без такого трафика или раз в CHECK_MAX_AGE — настоящая проверка HTTPS. Падение канала обрывает трафик —
   # и следующий же проход идёт к HTTPS, так что переключение не запаздывает.
-  if [ "${CHECK_RX_MIN:-0}" -gt 0 ]; then
+  if [ "${2:-}" != fresh ] && [ "${CHECK_RX_MIN:-0}" -gt 0 ]; then
     rx=""; { read -r rx < "$SYSNET/$1/statistics/rx_bytes"; } 2>/dev/null; epoch now
     if [[ $rx =~ ^[0-9]+$ ]] && [ -n "${RXL[$1]:-}" ] && [ $((rx - RXL[$1])) -ge "$CHECK_RX_MIN" ] && [ $((now - ${CHKT[$1]:-0})) -lt "$CHECK_MAX_AGE" ]; then
       RXL[$1]=$rx; return 0
@@ -187,7 +187,7 @@ check(){
   # его каждый сторож перепроверяет сам.
   local okf="$RUNDIR/awg-chk-$1" ts=""
   { read -r ts < "$okf"; } 2>/dev/null; epoch now
-  if [[ $ts =~ ^[0-9]+$ ]] && [ $((now - ts)) -ge 0 ] && [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
+  if [ "${2:-}" != fresh ] && [[ $ts =~ ^[0-9]+$ ]] && [ $((now - ts)) -ge 0 ] && [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
   for t in $TARGETS; do
     c=$(curl -sk -o /dev/null --connect-timeout 3 -m 5 --interface "$1" -w '%{http_code}' "https://$t/" 2>/dev/null)
     [ -n "$c" ] && [ "$c" != 000 ] && { chk_ok "$1"; return 0; }
@@ -349,13 +349,14 @@ up_once(){
   else "$DD/up.sh" "$1" >/dev/null 2>&1; fi
 }
 
-route_ok(){  # таблица PBR уже такая, как нужно: маршрут в $1 (метрика METRIC), blackhole, и никаких других туннелей
-  local cur j l ok_a=0 ok_b=0
-  cur=$(ip -4 route show table "$TABLE" 2>/dev/null) || return 1
+route_ok(){  # таблица PBR уже такая, как нужно: маршрут в $1 (если указан), защитный маршрут и никаких других туннелей
+  local cur j l ok_a=0 ok_b=0 family=${2:--4} guard=${3:-blackhole}
+  [ -n "$1" ] || ok_a=1
+  cur=$(ip "$family" route show table "$TABLE" 2>/dev/null) || return 1
   while IFS= read -r l; do
     case "$l" in
       "default dev $1 "*"metric $METRIC"|"default dev $1 "*"metric $METRIC "*) ok_a=1;;   # не «metric 50» при METRIC=5
-      "blackhole default"*"metric 200"*) ok_b=1;;
+      "$guard default"*"metric 200"*) ok_b=1;;
       "default dev "*) for j in "${TUNS[@]}"; do [[ $l == "default dev $j "* ]] && return 1; done;;
     esac
   done <<< "$cur"
@@ -474,8 +475,17 @@ operation_write(){
   fi
 }
 
+operation_route_ok(){
+  local target=$1 target6=""
+  route_ok "$target" || return 1
+  if [ "$V6" = 1 ]; then
+    has_v6 "$target" && target6=$target
+    route_ok "$target6" -6 unreachable || return 1
+  fi
+}
+
 restore_route(){
-  if ! set_active "$idx" || { link_up "${TUNS[$idx]}" && ! route_ok "${TUNS[$idx]}"; }; then
+  if ! set_active "$idx" || { link_up "${TUNS[$idx]}" && ! operation_route_ok "${TUNS[$idx]}"; }; then
     log "не удалось восстановить маршрут через ${TUNS[$idx]}; сторож повторит попытку"
   fi
 }
@@ -500,7 +510,7 @@ apply_operation(){
     return 1
   fi
   new=$(index_of "$target") || { result="канал недоступен для основного маршрута"; return 1; }
-  if ! link_up "$target" || ! check "$target"; then
+  if ! link_up "$target" || ! check "$target" fresh; then
     result="канал $target не отвечает"
     return 1
   fi
@@ -511,7 +521,7 @@ apply_operation(){
   fi
   { read -r old_force < "$FORCEF"; } 2>/dev/null
   if ! ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null ||
-     ! set_active "$new" || ! route_ok "$target"; then
+     ! set_active "$new" || ! operation_route_ok "$target"; then
     restore_route
     result="не удалось применить маршрут через $target"
     return 1
@@ -551,6 +561,8 @@ handle_operation(){
   local token deadline operation target result rc now
   read -r token deadline operation target < "$OPF" || return 0
   [[ $token =~ ^[a-zA-Z0-9]{6}$ && $deadline =~ ^[0-9]{1,10}$ ]] || return 0
+  # Забираем запрос до первого изменения: перезапуск не должен выполнить swap дважды.
+  rm -f -- "$OPF" || return 1
   epoch now
   result="операция $operation отклонена"; rc=1
   if [ "$now" -lt "$deadline" ] && apply_operation "$operation" "$target" "$deadline"; then
@@ -562,7 +574,6 @@ handle_operation(){
   log "$result"
   write_state
   operation_write "$OPF.result" "$token $rc $result"
-  rm -f -- "$OPF"
 }
 
 # Пауза — sleep & wait, а не read -t на пустом канале: read -t в bash 5.1 может пропустить свой таймер и ждать вечно

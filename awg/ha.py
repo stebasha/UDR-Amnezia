@@ -281,9 +281,11 @@ def handle(topic, payload, c):
             # MQTT-команды продолжают передавать ручной выбор без ожидания проб.
             # Тот же замок исключает запись во время CLI/веб/Telegram-транзакции.
             try:
-                with open(P.FORCEF + ".operation.lock", "a") as lock:
+                with open(P.FORCEF + ".operation.lock", "a") as lock, open(P.FORCEF + ".operation.gate", "a") as gate:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if os.path.exists(P.FORCEF + ".operation"):
+                    fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    pending = P.read_file(P.FORCEF + ".operation").split()
+                    if len(pending) >= 2 and pending[1].isdigit() and int(pending[1]) >= P.now():
                         return "сторож уже выполняет переключение"
                     if payload == "auto":
                         try:

@@ -132,6 +132,22 @@ def main():
                 check("Esc закрывает редактор", page.locator(".modal-bg").count() == 0, page.locator(".modal-bg").count())
             step("редактор туннеля", editor)
 
+            def role_swap():
+                page.goto(URL + "#/tunnels")
+                swap = page.get_by_role("button", name="Поменять роли", exact=True).first
+                page.route("**/api/tunnel/swap", lambda route: route.fulfill(json={"ok": True, "msg": "Роли изменены"}))
+                try:
+                    swap.click()
+                    dlg = page.locator(".modal-bg").last
+                    expect(dlg.get_by_text("Поменять MAIN ↔ BACKUP?", exact=True)).to_be_visible()
+                    with page.expect_request("**/api/tunnel/swap") as req:
+                        dlg.get_by_role("button", name="Поменять роли", exact=True).click()
+                    check("смена ролей: подтверждение отправляет POST", req.value.method == "POST")
+                    expect(page.locator(".toast").last).to_contain_text("Роли изменены")
+                finally:
+                    page.unroute("**/api/tunnel/swap")
+            step("смена ролей", role_swap)
+
             def vless():
                 page.goto(URL + "#/tunnels")
                 page.get_by_role("button", name="VLESS", exact=True).click()

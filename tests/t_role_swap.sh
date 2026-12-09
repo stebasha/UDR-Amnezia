@@ -7,7 +7,7 @@ export DD=$T/dd STUB=$T/stub AWG_RUN=$T/run AWG_SYSNET=$T/stub/links
 export FORCEF=$AWG_RUN/awg-force STATEF=$AWG_RUN/awg-state
 export SIM=$T/sim BOOT_WAIT=0 AWG_NO_FWCHECK=1 INTERVAL=1 RECOVER_SEC=2
 export PATH=$HERE/stubs:$PATH
-mkdir -p "$DD/route.d" "$AWG_RUN" "$STUB"/{links,up,reject-route}
+mkdir -p "$DD/route.d" "$AWG_RUN" "$STUB"/{links,up,reject-route,reject-route6,v6}
 cat > "$DD/awg.env" <<'ENV'
 TABLE=178
 MARK=0x6a0000/0x7e0000
@@ -15,6 +15,7 @@ MAIN=awgmain
 BACKUP=awgbackup
 TUNNELS_EXTRA=awgalt1
 XRAY_TUNNELS=awgbackup
+LEAK_V6=route
 QUALITY=no
 ENV
 cat > "$DD/route.d/us.env" <<'ENV'
@@ -23,6 +24,7 @@ MARK=0x6c0000/0x7e0000
 TUNNELS="awgalt1 awgbackup"
 ENV
 for t in awgmain awgbackup awgalt1; do touch "$STUB/links/$t" "$STUB/up/$t"; done
+touch "$STUB/v6/awgmain" "$STUB/v6/awgbackup"
 printf 'test main AWG config\n' > "$DD/main.conf"
 mkdir "$DD/xray"
 printf 'test Xray config\n' > "$DD/xray/awgbackup.json"
@@ -39,7 +41,7 @@ start_main(){ bash "$COMP/failover.sh" > "$T/daemon" 2>&1 & fp=$!; }
 await_state(){
   local i
   for ((i=0;i<80;i++)); do
-    grep -Fxq "$1" "$STATEF" 2>/dev/null && return 0
+    grep -Fxq "$1" "${2:-$STATEF}" 2>/dev/null && return 0
     sleep 0.1
   done
   return 1
@@ -66,7 +68,9 @@ require "сохранён порядок новой пары" grep -Fxq "awgback
 require "ручной выбор снят" await_state FORCED=
 require "цепочка основного маршрута" await_state 'TUNNELS="awgbackup awgmain awgalt1"'
 require "Kill Switch остался" grep -Fxq 'blackhole default metric 200' "$STUB/rt-178"
-require "своя цепочка дополнительного маршрута" grep -Fxq 'TUNNELS="awgalt1 awgbackup"' "$STATEF-us"
+require "новый IPv6-маршрут" grep -Fxq 'default dev awgbackup metric 5' "$STUB/rt6-178"
+require "защитный IPv6-маршрут остался" grep -Fxq 'unreachable default metric 200' "$STUB/rt6-178"
+require "своя цепочка дополнительного маршрута" await_state 'TUNNELS="awgalt1 awgbackup"' "$STATEF-us"
 require "отдельная таблица дополнительного маршрута" grep -Fxq 'default dev awgalt1 scope link metric 5' "$STUB/rt-179"
 require "AWG сохранил конфиг" grep -Fxq 'test main AWG config' "$DD/main.conf"
 require "Xray сохранил конфиг" grep -Fxq 'test Xray config' "$DD/xray/awgbackup.json"
@@ -88,6 +92,10 @@ touch "$STUB/up/awgmain" "$STUB/reject-route/awgmain"
 require "ошибка ядра при установке маршрута" reject ctl swap
 require "возвращён прежний IPv4-маршрут" grep -Fxq 'default dev awgbackup scope link metric 5' "$STUB/rt-178"
 rm "$STUB/reject-route/awgmain"
+touch "$STUB/reject-route6/awgmain"
+require "ошибка ядра при установке IPv6-маршрута" reject ctl swap
+require "возвращён прежний IPv6-маршрут" grep -Fxq 'default dev awgbackup metric 5' "$STUB/rt6-178"
+rm "$STUB/reject-route6/awgmain"
 mv "$DD/awg-roles" "$DD/saved-roles"
 mkdir "$DD/awg-roles"
 require "ошибка записи ролей" reject ctl swap
