@@ -1330,6 +1330,38 @@
         compact ? null : el('td', { class: 'r nowrap' }, c.bytes ? fmtBytes(c.bytes) : '—'),
         compact ? null : el('td', { class: 'mono small muted' }, c.top.join(', ')))))));
   }
+  function clientRoutesCard(onSave) {
+    const box = el('div', { class: 'stack' }, T('Загрузка…'));
+    api('/api/client-routes').then(({ devices }) => {
+      const search = el('input', { class: 'input', type: 'search', placeholder: T('поиск по имени, IP, MAC'), 'aria-label': T('Устройство') });
+      const entries = el('div', { class: 'stack country-list' });
+      const rows = devices.map((d) => {
+        const name = [d.name, d.ip, d.mac].filter(Boolean).join(' · ');
+        const mode = el('select', { class: 'input', 'aria-label': name },
+          [['', T('По правилам UniFi и GeoIP')], ['vpn', T('Только через VPN')], ['direct', T('Напрямую')]]
+            .map(([value, label]) => el('option', { value, selected: value === d.mode }, label)));
+        const line = el('label', { class: 'row between wrap' }, el('span', null, name), mode);
+        return { mac: d.mac, term: name.toLowerCase(), mode, line };
+      });
+      const save = el('button', { class: 'btn primary' }, T('Применить'));
+      save.addEventListener('click', () => busy(save, async () => {
+        try {
+          const values = rows.filter((r) => r.mode.value).map((r) => r.mac + ',' + r.mode.value).join(' ');
+          const result = await api('/api/settings', { values: { CLIENT_ROUTES: values } });
+          if (result.ok) { ok(result.msg); if (onSave) onSave(); } else err(result.msg);
+        } catch (e) { err(e); }
+      }));
+      search.addEventListener('input', () => {
+        const term = search.value.trim().toLowerCase();
+        for (const r of rows) r.line.classList.toggle('hidden', !r.term.includes(term));
+      });
+      add(entries, rows.map((r) => r.line));
+      replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC, поэтому IP может меняться. Для уже открытых соединений может потребоваться переподключение.')),
+        rows.length ? [search, entries, save] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));
+    }).catch((e) => { box.textContent = e.message; });
+    return card(T('Маршруты устройств'), box, { icon: 'users' });
+  }
+
   PAGES.clients = function (main) {
     const box = el('div');
     const q = el('input', { class: 'input', placeholder: T('поиск по имени, IP, MAC'), spellcheck: 'false' });
@@ -1344,6 +1376,7 @@
     q.addEventListener('input', show);
     add(main, [head(T('Клиенты в туннеле')),
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Устройства LAN, чьи соединения сейчас идут через туннели (по таблице conntrack: метка PBR '), el('code', null, '—'), T(' или адрес туннеля). Кто попадает в туннель, задаётся правилами PBR в UniFi и доменами в «Маршрутизации».'))),
+      clientRoutesCard(),
       el('div', { class: 'spacer' }),
       el('section', { class: 'card' }, el('div', { class: 'hd' }, icon('users'), el('h2', null, T('Сейчас')), sum, q), box)]);
     every(5000, async () => {
@@ -1489,10 +1522,12 @@
     { icon: 'route', right: el('a', { class: 'btn sm', href: '#/tools' }, T('Проверить')) });
     const { outCard, runTool } = toolOutput();
     outCard.classList.add('hidden');
+    const domain = domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); });
     replace(body,
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Какие устройства идут через туннель, задаётся в UniFi Network: Settings → Routing → Policy-Based Routes (профиль '), el('b', null, p.RAIL_IF || '—'), T('). Здесь — то, что работает поверх: домены, исключения, защита от утечек.'))),
-      domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); }),
+      domain.node,
       outCard,
+      clientRoutesCard(domain.refreshClients),
       // всё, что решает «туннель или напрямую», — в одной форме: режим, страны и исключения в обе стороны
       settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus(), true),
       el('details', null, el('summary', null, T('Дополнительные настройки')),
@@ -1562,15 +1597,25 @@
   function domainTool(runTool) {
     const dom = el('input', { class: 'input', placeholder: 'youtube.com', 'aria-label': T('Домен'), autocapitalize: 'off', spellcheck: 'false' });
     const details = el('input', { type: 'checkbox' });
+    const target = el('select', { class: 'input hidden', 'aria-label': T('Устройство') },
+      el('option', { value: '' }, T('Основной PBR')));
+    const refreshClients = () => api('/api/client-routes').then(({ devices }) => {
+      const fixed = devices.filter((d) => d.mode), selected = target.value;
+      replace(target, el('option', { value: '' }, T('Основной PBR')),
+        fixed.map((d) => el('option', { value: d.mac, selected: d.mac === selected }, [d.name, d.ip].filter(Boolean).join(' · ') || d.mac)));
+      target.classList.toggle('hidden', !fixed.length);
+    }).catch(() => {});
+    refreshClients();
     const form = el('form', null,
       el('div', { class: 'input-group' }, dom, el('button', { type: 'submit', class: 'btn primary' }, icon('search', 'sm'), T('Проверить'))),
+      target,
       el('label', { class: 'row small' }, details, T('Сравнить доступность HTTPS через туннель и напрямую')));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const domain = dom.value.trim();
-      if (domain) runTool({ tool: 'domain-check', domain, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
+      if (domain) runTool({ tool: 'domain-check', domain, client: target.value, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
     });
-    return card(T('Проверка домена'), form, { icon: 'globe' });
+    return { node: card(T('Проверка домена'), form, { icon: 'globe' }), refreshClients };
   }
 
   PAGES.tools = function (main) {
@@ -1607,7 +1652,7 @@
     add(main, [
       head(T('Инструменты')),
       el('div', { class: 'grid g-2e' },
-        domainTool(runTool),
+        domainTool(runTool).node,
         card(T('Подобрать и применить MTU'), el('div', null, el('p', { class: 'muted small' }, T('Найти MTU для туннеля и сразу записать его в конфиг (туннель перезапустится).')),
           el('div', { class: 'input-group' }, mtuSel, el('button', { class: 'btn', onclick: async () => {
             if (!await confirmBox(T('MTU для ') + mtuSel.value, T('Туннель будет перезапущен с новым MTU.'), T('Подобрать и применить'))) return;

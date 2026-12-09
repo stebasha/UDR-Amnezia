@@ -134,10 +134,12 @@
     { icon: 'route', right: el('a', { class: 'btn sm', href: '#/tools' }, T('Проверить')) });
     const { outCard, runTool } = toolOutput();
     outCard.classList.add('hidden');
+    const domain = domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); });
     replace(body,
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Какие устройства идут через туннель, задаётся в UniFi Network: Settings → Routing → Policy-Based Routes (профиль '), el('b', null, p.RAIL_IF || '—'), T('). Здесь — то, что работает поверх: домены, исключения, защита от утечек.'))),
-      domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); }),
+      domain.node,
       outCard,
+      clientRoutesCard(domain.refreshClients),
       // всё, что решает «туннель или напрямую», — в одной форме: режим, страны и исключения в обе стороны
       settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus(), true),
       el('details', null, el('summary', null, T('Дополнительные настройки')),

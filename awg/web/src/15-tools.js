@@ -57,15 +57,25 @@
   function domainTool(runTool) {
     const dom = el('input', { class: 'input', placeholder: 'youtube.com', 'aria-label': T('Домен'), autocapitalize: 'off', spellcheck: 'false' });
     const details = el('input', { type: 'checkbox' });
+    const target = el('select', { class: 'input hidden', 'aria-label': T('Устройство') },
+      el('option', { value: '' }, T('Основной PBR')));
+    const refreshClients = () => api('/api/client-routes').then(({ devices }) => {
+      const fixed = devices.filter((d) => d.mode), selected = target.value;
+      replace(target, el('option', { value: '' }, T('Основной PBR')),
+        fixed.map((d) => el('option', { value: d.mac, selected: d.mac === selected }, [d.name, d.ip].filter(Boolean).join(' · ') || d.mac)));
+      target.classList.toggle('hidden', !fixed.length);
+    }).catch(() => {});
+    refreshClients();
     const form = el('form', null,
       el('div', { class: 'input-group' }, dom, el('button', { type: 'submit', class: 'btn primary' }, icon('search', 'sm'), T('Проверить'))),
+      target,
       el('label', { class: 'row small' }, details, T('Сравнить доступность HTTPS через туннель и напрямую')));
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const domain = dom.value.trim();
-      if (domain) runTool({ tool: 'domain-check', domain, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
+      if (domain) runTool({ tool: 'domain-check', domain, client: target.value, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
     });
-    return card(T('Проверка домена'), form, { icon: 'globe' });
+    return { node: card(T('Проверка домена'), form, { icon: 'globe' }), refreshClients };
   }
 
   PAGES.tools = function (main) {
@@ -102,7 +112,7 @@
     add(main, [
       head(T('Инструменты')),
       el('div', { class: 'grid g-2e' },
-        domainTool(runTool),
+        domainTool(runTool).node,
         card(T('Подобрать и применить MTU'), el('div', null, el('p', { class: 'muted small' }, T('Найти MTU для туннеля и сразу записать его в конфиг (туннель перезапустится).')),
           el('div', { class: 'input-group' }, mtuSel, el('button', { class: 'btn', onclick: async () => {
             if (!await confirmBox(T('MTU для ') + mtuSel.value, T('Туннель будет перезапущен с новым MTU.'), T('Подобрать и применить'))) return;

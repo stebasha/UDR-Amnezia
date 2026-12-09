@@ -12,8 +12,11 @@ d=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | sed -E 's#^[a-z]+://##; s#[/:].*$##;
 if ! printf '%s' "$d" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$'; then
   echo "использование: domain-check.sh ДОМЕН (например youtube.com)"; exit 2
 fi
-mode=${2:-compare}
+mode=${2:-compare}; client=${3:-}; client=${client,,}
 case "$mode" in route|compare) ;; *) echo "режим проверки: route или compare"; exit 2;; esac
+if [ -n "$client" ] && [[ ! $client =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]; then
+  echo "неверный MAC устройства"; exit 2
+fi
 c_ok(){ echo "OK     $*"; }; c_warn(){ echo "WARN   $*"; }; c_fail(){ echo "FAIL   $*"; }; c_info(){ echo "       $*"; }
 
 # домен попадает под правило, если совпадает с элементом списка или является его поддоменом
@@ -39,17 +42,31 @@ in_keep(){
   return 1
 }
 in_direct_subnet(){
-  awk -v ip="$1" '
+  awk -v ip="$1" -v client="${2:-}" '
     function number(ip, a) {split(ip,a,"."); return ((a[1]*256+a[2])*256+a[3])*256+a[4]}
-    $1=="-A" && $3=="-d" {
-      split($4, cidr, "/"); size=2^(32-(cidr[2]==""?32:cidr[2]))
+    $1=="-A" {
+      dest=""; mac=""
+      for (i=3; i<NF; i++) {
+        if ($i=="-d") dest=$(i+1)
+        if ($i=="--mac-source") mac=tolower($(i+1))
+      }
+      if (dest=="" || mac!=client) next
+      split(dest, cidr, "/"); size=2^(32-(cidr[2]==""?32:cidr[2]))
       if (int(number(ip)/size)==int(number(cidr[1])/size)) { matched=1; exit }
     }
     END {exit !matched}' <<< "$rules"
 }
 path_for_pbr(){
   local a=$1 mark=${MARK%%/*} why="маршрут PBR" iface
-  if in_direct_subnet "$a"; then
+  if [ -n "$client_mode" ]; then
+    if in_direct_subnet "$a" "$client"; then
+      mark=0; why="локальный адрес устройства"
+    elif [ "$client_mode" = direct ]; then
+      mark=0; why="маршрут устройства напрямую"
+    else
+      why="весь интернет-трафик устройства через VPN"
+    fi
+  elif in_direct_subnet "$a"; then
     mark=0; why="подсеть напрямую"
   elif [[ $rules == *"--match-set AWG_DIRECT dst"* ]] && in_set AWG_DIRECT "$a"; then
     mark=0; why="домен напрямую"
@@ -73,7 +90,19 @@ path_for_pbr(){
     *) c_info "$a → интерфейс $iface ($why)";;
   esac
 }
-echo "== Маршрут IPv4 для устройства под основным PBR"
+client_mode=""
+if [ -n "$client" ]; then
+  client_mode=$(awk -v mac="$client" '$0 ~ / -j MARK --set-xmark / {
+    for(i=3;i<NF;i++) if($i=="--mac-source" && tolower($(i+1))==mac)
+      {print ($NF ~ /^0x0\// ? "direct" : "vpn"); exit}
+  }' <<< "$rules")
+fi
+if [ -n "$client_mode" ]; then
+  echo "== Маршрут IPv4 для устройства $client"
+else
+  [ -z "$client" ] || c_warn "для этого устройства ручной маршрут в ядре не найден"
+  echo "== Маршрут IPv4 для устройства под основным PBR"
+fi
 if [ -z "$loc" ]; then
   c_warn "DNS роутера не вернул IPv4-адресов"
 elif [[ ${MARK:-} =~ ^0x[0-9a-fA-F]+(/[0-9a-fA-Fx]+)?$ ]]; then

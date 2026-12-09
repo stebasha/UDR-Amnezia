@@ -103,6 +103,13 @@ def main():
                 expect(search).not_to_be_visible()
                 check("маршрутизация: общий экран содержит проверку домена",
                       page.get_by_role("textbox", name="Домен", exact=True).count() == 1)
+                client_card = page.locator(".card", has=page.get_by_text("Маршруты устройств", exact=True))
+                device = client_card.get_by_role("combobox", name=re.compile("192.168.1.20"))
+                expect(device).to_be_visible()
+                device.select_option("vpn")
+                expect(device).to_have_value("vpn")
+                device.select_option("direct")
+                expect(device).to_have_value("direct")
                 check("маршрутизация: отдельных форм доменов и исключений больше нет",
                       page.get_by_text("Исключения: напрямую мимо туннеля", exact=True).count() == 0)
             step("форма списков", lists_form)

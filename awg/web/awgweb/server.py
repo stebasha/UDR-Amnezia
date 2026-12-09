@@ -244,6 +244,7 @@ ROUTES = {
     ("GET", "/api/speed"): api_speed,
     ("GET", "/api/health"): api_health,
     ("GET", "/api/clients"): api_clients,
+    ("GET", "/api/client-routes"): api_client_routes,
     ("GET", "/api/sessions"): api_sessions,
     ("POST", "/api/session/revoke"): api_session_revoke,
     ("GET", "/api/web"): api_web_get,

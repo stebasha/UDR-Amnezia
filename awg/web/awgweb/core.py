@@ -544,6 +544,24 @@ def v_subnets(v):
     return " ".join(out)
 
 
+CLIENT_MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\Z")
+
+
+def v_client_routes(v):
+    entries = str(v).lower().split()
+    if len(entries) > 64:
+        raise ValueError("не более 64 устройств")
+    routes = {}
+    for entry in entries:
+        mac, _, mode = entry.partition(",")
+        if not CLIENT_MAC.fullmatch(mac) or int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00" or mode not in ("vpn", "direct"):
+            raise ValueError("укажите MAC и один режим: vpn или direct")
+        if mac in routes:
+            raise ValueError("у устройства может быть только один маршрут")
+        routes[mac] = mode
+    return " ".join("%s,%s" % (mac, routes[mac]) for mac in sorted(routes))
+
+
 def v_hosts(v):
     out = []
     for x in str(v).split():
@@ -615,6 +633,7 @@ SETTINGS = {
     "RECHECK_MAX": (v_int(5, 3600), ["awg-failover"], "После 10 минут — раз в, с"),
     "EXTRA_SUBNETS": (v_subnets, ["awg-subnets", "awg-guard"], "Подсети VPN-сервера роутера"),
     "TUN_DOMAINS": (v_domains, ["awg-self", "awg-guard"], "Сайты через туннель (даже из выбранных стран)"),
+    "CLIENT_ROUTES": (v_client_routes, ["awg-guard"], "Маршруты устройств"),
     "TUN_CLIENTS": (v_hosts, ["awg-guard"], "Для кого сайты через туннель без PBR (пусто — LAN и клиенты VPN-сервера)"),
     "DIRECT_DOMAINS": (v_domains, ["awg-self", "awg-guard"], "Сайты напрямую (даже иностранные)"),
     "DIRECT_SUBNETS": (v_subnets, ["awg-guard"], "Подсети напрямую (исключения)"),
@@ -701,7 +720,7 @@ def apply_services(services, e):
                     or e.get("DNS_ALL_TUNNEL") == "yes",
         "awg-guard": e.get("LEAK_GUARD") == "yes" or bool((e.get("TUN_DOMAINS", "") + e.get("DIRECT_DOMAINS", "")
                                                           + e.get("DIRECT_SUBNETS", "")).strip())
-                     or e.get("LISTS_MODE", "off") != "off" or e.get("DNS_INTERCEPT") == "yes" or e.get("SEC_PROTECT") == "yes",
+                     or bool(e.get("CLIENT_ROUTES")) or e.get("LISTS_MODE", "off") != "off" or e.get("DNS_INTERCEPT") == "yes" or e.get("SEC_PROTECT") == "yes",
         "awg-metrics": svc_installed("awg-metrics") or bool(e.get("METRICS_PORT")),
     }
     for u in services:

@@ -304,6 +304,11 @@ def main():
 
         s, j = a.post("/api/service", {"name": "awg-failover", "action": "disable"})
         check("сторож не выключается из панели", s == 400, j)
+        s, j = a.get("/api/client-routes")
+        check("маршруты устройств: DHCP-клиент доступен по IP и MAC", s == 200 and
+              any(d["ip"] == "192.168.1.20" and d["mac"] == "aa:bb:cc:dd:ee:20" for d in j["devices"]), j)
+        s, j = a.post("/api/settings", {"values": {"CLIENT_ROUTES": "aa:bb:cc:dd:ee:20,vpn aa:bb:cc:dd:ee:20,direct"}})
+        check("маршруты устройств: конфликт режимов отклонён", s == 400, j)
         s, j = a.post("/api/service", {"name": "sshd", "action": "restart"})
         check("чужие службы недоступны", s == 400, j)
 
