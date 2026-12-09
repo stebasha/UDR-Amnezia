@@ -1025,6 +1025,9 @@ def main():
         check("токен read: чтение работает", s == 200 and "tunnels" in j, s)
         s, j = r_.req("POST", "/api/tunnel/auto", {}, headers=bh(rtok))
         check("токен read: изменения запрещены", s == 403, j)
+        for token in (rtok, atok):
+            s, j = r_.req("POST", "/api/tunnel/swap", {}, headers=bh(token))
+            check("смена ролей требует сессию панели", s == 403, j)
         s, j = r_.req("POST", "/api/tunnel/label", {"name": "awgmain", "label": ""}, headers=bh(atok))
         check("токен admin: управление без CSRF", s == 200, j)
         for path, m in (("/api/tokens", "GET"), ("/api/users", "GET"), ("/api/sessions", "GET"), ("/api/web", "GET"), ("/api/ha", "GET"), ("/api/backup/auto", "GET"), ("/api/hooks", "GET"), ("/api/vps", "GET"), ("/api/xui", "GET")):

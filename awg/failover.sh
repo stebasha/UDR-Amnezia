@@ -575,6 +575,8 @@ handle_operation(){
   fi
   log "$result"
   write_state
+  # Ответ публикуется после освобождения замка: следующая команда может стартовать сразу.
+  exec 6>&-
   operation_write "$OPF.result" "$token $rc $result"
 }
 

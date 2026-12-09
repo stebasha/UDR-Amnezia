@@ -956,7 +956,7 @@ class Tokens:
 
 TOKENS = Tokens(os.path.join(WEBD, "tokens.json"))
 # только для входа по паролю: учётные данные, сеансы, токены, ключи, перезагрузка, настройки самой панели
-TOKEN_DENY = {"/api/tokens", "/api/token/create", "/api/token/revoke", "/api/passwd", "/api/user/delete", "/api/users",
+TOKEN_DENY = {"/api/tunnel/swap", "/api/tokens", "/api/token/create", "/api/token/revoke", "/api/passwd", "/api/user/delete", "/api/users",
               "/api/totp/begin", "/api/totp/enable", "/api/totp/disable", "/api/sessions", "/api/session/revoke",
               "/api/tunnel/export", "/api/system/reboot", "/api/web", "/api/update/run", "/api/update/channel", "/api/settings/import",
               "/api/backup/file", "/api/backup/create", "/api/backup/delete", "/api/backup/verify", "/api/telegram", "/api/ha",

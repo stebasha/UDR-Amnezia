@@ -111,6 +111,13 @@ require "журнал отказа" grep -q '|operation-failed|' "$DD/events.log
   require "переключения сериализованы" reject ctl swap
 ) 9>"$FORCEF.operation.lock" || exit 1
 require "исключён shell-ввод" reject ctl switch 'awgmain;false'
+printf 'OldReq %s swap\n' "$(( $(date +%s) - 1 ))" > "$FORCEF.operation"
+for ((i=0;i<80;i++)); do
+  [ -e "$FORCEF.operation" ] || break
+  sleep 0.1
+done
+require "устаревший запрос обработан" test ! -e "$FORCEF.operation"
+require "просроченная команда не меняет роли" grep -Fxq 'awgbackup awgmain' "$DD/awg-roles"
 require "повторная смена возвращает исходные роли" ctl swap
 require "исходная пара снова приоритетна" await_state 'TUNNELS="awgmain awgbackup awgalt1"'
 
