@@ -1087,7 +1087,7 @@ if [ "${1:-}" = --route ]; then
   read -r MAIN BACKUP TUNNELS_EXTRA &lt;&lt;&lt; "$TUNNELS"
   [ -n "$MAIN" ] || { echo "ОШИБКА: в маршруте $ROUTE нет туннелей (TUNNELS)"; exit 1; }
   ROUTE_ONLY=""
-  STATEF=${STATEF:-/run/awg-state}-$ROUTE; FORCEF=${FORCEF:-/run/awg-force}-$ROUTE; SIM=${SIM:-/tmp/awg-sim-down}-$ROUTE
+  STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}-$ROUTE; FORCEF=${FORCEF:-${AWG_RUN:-/run}/awg-force}-$ROUTE; SIM=${SIM:-/tmp/awg-sim-down}-$ROUTE
   AWG_NO_FWCHECK=1
 fi
 
@@ -1171,8 +1171,8 @@ RECHECK_SLOW=${RECHECK_SLOW:-30}          #   раз в столько секу�
 RECHECK_MAX=${RECHECK_MAX:-60}            #   а после 10 минут — раз в столько
 FAIL_MAX=${FAIL_MAX:-3}                   # сбоев подряд до переключения
 SIM=${SIM:-/tmp/awg-sim-down}             # флаг имитации падения основного канала
-FORCEF=${FORCEF:-/run/awg-force}
-STATEF=${STATEF:-/run/awg-state}
+FORCEF=${FORCEF:-${AWG_RUN:-/run}/awg-force}
+STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}
 EVF=$DD/events.log
 LOGF=$DD/failover${ROUTE:+-$ROUTE}.log
 
@@ -1180,6 +1180,18 @@ LOGF=$DD/failover${ROUTE:+-$ROUTE}.log
 TUNS=("$MAIN")
 for t in $BACKUP ${TUNNELS_EXTRA:-}; do case " ${ROUTE_ONLY:-} " in *" $t "*) continue;; esac; TUNS+=("$t"); done
 N=${#TUNS[@]}
+ROLEF=$DD/awg-roles
+OPF=$FORCEF.operation
+reverse_pair(){
+  local old=$MAIN
+  MAIN=$BACKUP; BACKUP=$old
+  TUNS[0]=$MAIN; TUNS[1]=$BACKUP
+}
+has_pair(){ [ -n "$BACKUP" ] &amp;&amp; [ "$MAIN" != "$BACKUP" ] &amp;&amp; [ "${TUNS[1]:-}" = "$BACKUP" ]; }
+if [ -z "$ROUTE" ] &amp;&amp; has_pair &amp;&amp;
+   { read -r role_pair &lt; "$ROLEF"; } 2&gt;/dev/null &amp;&amp; [ "$role_pair" = "$BACKUP $MAIN" ]; then
+  reverse_pair
+fi
 V6=0; [ "$LEAK_V6" = route ] &amp;&amp; command -v ip6tables &gt;/dev/null &amp;&amp; V6=1
 RT=${ROUTE:+маршрут $ROUTE: }   # приставка к событиям и журналу дополнительного маршрута
 SYSNET=${AWG_SYSNET:-/sys/class/net}
@@ -1209,7 +1221,7 @@ check(){
 <span class="c">  # из туннеля за проход пришло ≥ CHECK_RX_MIN байт (это не keepalive: тот ~100 байт) — сервер отвечает, канал жив;</span>
 <span class="c">  # без такого трафика или раз в CHECK_MAX_AGE — настоящая проверка HTTPS. Падение канала обрывает трафик —</span>
 <span class="c">  # и следующий же проход идёт к HTTPS, так что переключение не запаздывает.</span>
-  if [ "${CHECK_RX_MIN:-0}" -gt 0 ]; then
+  if [ "${2:-}" != fresh ] &amp;&amp; [ "${CHECK_RX_MIN:-0}" -gt 0 ]; then
     rx=""; { read -r rx &lt; "$SYSNET/$1/statistics/rx_bytes"; } 2&gt;/dev/null; epoch now
     if [[ $rx =~ ^[0-9]+$ ]] &amp;&amp; [ -n "${RXL[$1]:-}" ] &amp;&amp; [ $((rx - RXL[$1])) -ge "$CHECK_RX_MIN" ] &amp;&amp; [ $((now - ${CHKT[$1]:-0})) -lt "$CHECK_MAX_AGE" ]; then
       RXL[$1]=$rx; return 0
@@ -1221,7 +1233,7 @@ check(){
 <span class="c">  # его каждый сторож перепроверяет сам.</span>
   local okf="$RUNDIR/awg-chk-$1" ts=""
   { read -r ts &lt; "$okf"; } 2&gt;/dev/null; epoch now
-  if [[ $ts =~ ^[0-9]+$ ]] &amp;&amp; [ $((now - ts)) -ge 0 ] &amp;&amp; [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
+  if [ "${2:-}" != fresh ] &amp;&amp; [[ $ts =~ ^[0-9]+$ ]] &amp;&amp; [ $((now - ts)) -ge 0 ] &amp;&amp; [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
   for t in $TARGETS; do
     c=$(curl -sk -o /dev/null --connect-timeout 3 -m 5 --interface "$1" -w '%{http_code}' "https://$t/" 2&gt;/dev/null)
     [ -n "$c" ] &amp;&amp; [ "$c" != 000 ] &amp;&amp; { chk_ok "$1"; return 0; }
@@ -1383,20 +1395,21 @@ up_once(){
   else "$DD/up.sh" "$1" &gt;/dev/null 2&gt;&amp;1; fi
 }
 
-route_ok(){  # таблица PBR уже такая, как нужно: маршрут в $1 (метрика METRIC), blackhole, и никаких других туннелей
-  local cur j l ok_a=0 ok_b=0
-  cur=$(ip -4 route show table "$TABLE" 2&gt;/dev/null) || return 1
+route_ok(){  # таблица PBR уже такая, как нужно: маршрут в $1 (если указан), защитный маршрут и никаких других туннелей
+  local cur j l ok_a=0 ok_b=0 family=${2:--4} guard=${3:-blackhole}
+  [ -n "$1" ] || ok_a=1
+  cur=$(ip "$family" route show table "$TABLE" 2&gt;/dev/null) || return 1
   while IFS= read -r l; do
     case "$l" in
       "default dev $1 "*"metric $METRIC"|"default dev $1 "*"metric $METRIC "*) ok_a=1;;   # не «metric 50» при METRIC=5
-      "blackhole default"*"metric 200"*) ok_b=1;;
+      "$guard default"*"metric 200"*) ok_b=1;;
       "default dev "*) for j in "${TUNS[@]}"; do [[ $l == "default dev $j "* ]] &amp;&amp; return 1; done;;
     esac
   done &lt;&lt;&lt; "$cur"
   [ $ok_a = 1 ] &amp;&amp; [ $ok_b = 1 ]
 }
 set_active(){
-  local a=${TUNS[$1]} j
+  local a=${TUNS[$1]} j rc=0
 <span class="c">  # интерфейса ещё нет (старт до up.sh): маршрут не ставим, остаётся blackhole; цикл поставит его, когда туннель поднимется</span>
 <span class="c">  # в обычном проходе таблица уже верная — одно чтение вместо трёх изменений</span>
   if ! { link_up "$a" &amp;&amp; route_ok "$a"; }; then
@@ -1405,12 +1418,13 @@ set_active(){
     ip route replace blackhole default metric 200 table "$TABLE" 2&gt;/dev/null
   fi
   if [ "$V6" = 1 ]; then
-    if link_up "$a" &amp;&amp; has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2&gt;/dev/null
+    if link_up "$a" &amp;&amp; has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2&gt;/dev/null || rc=1
     else ip -6 route del default metric $METRIC table "$TABLE" 2&gt;/dev/null; fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] &amp;&amp; ip -6 route del default dev "$j" table "$TABLE" 2&gt;/dev/null; done
 <span class="c">    # у активного туннеля нет IPv6: отказ сразу (устройства переходят на IPv4), а не тишина и не WAN</span>
-    ip -6 route replace unreachable default metric 200 table "$TABLE" 2&gt;/dev/null
+    ip -6 route replace unreachable default metric 200 table "$TABLE" 2&gt;/dev/null || rc=1
   fi
+  return "$rc"
 }
 
 cleanup(){  # cleanup [all] — убрать маршруты туннелей; blackhole остаётся (kill switch на время перезапуска), all — и его
@@ -1497,6 +1511,121 @@ switch_to(){  # switch_to индекс тип сообщение
   ev "$2" "$3"
 }
 
+<span class="c"># Файлы операции и ролей читаются как данные. Сторож — единственный исполнитель операций с основной таблицей.</span>
+operation_write(){
+  local path=$1 value=$2 temp
+  temp=$(mktemp "$path.XXXXXX") || return 1
+  if ! printf '%s\n' "$value" &gt; "$temp" || ! mv -fT -- "$temp" "$path"; then
+    rm -f -- "$temp"
+    return 1
+  fi
+}
+
+operation_route_ok(){
+  local target=$1 target6=""
+  route_ok "$target" || return 1
+  if [ "$V6" = 1 ]; then
+    has_v6 "$target" &amp;&amp; target6=$target
+    route_ok "$target6" -6 unreachable || return 1
+  fi
+}
+
+restore_route(){
+  if ! set_active "$idx" || { link_up "${TUNS[$idx]}" &amp;&amp; ! operation_route_ok "${TUNS[$idx]}"; }; then
+    log "не удалось восстановить маршрут через ${TUNS[$idx]}; сторож повторит попытку"
+  fi
+}
+
+apply_operation(){
+  local operation=$1 target=$2 deadline=$3 new old old_force now
+  old=${TUNS[$idx]}
+  if [ "$operation" = auto ]; then
+    if rm -f -- "$FORCEF"; then
+      forced=""
+      ev auto "возврат к автоматическому выбору"
+      return 0
+    fi
+    return 1
+  fi
+  if [ "$operation" = swap ]; then
+    has_pair || { result="для смены ролей требуется BACKUP в основном маршруте"; return 1; }
+    target=$BACKUP
+  elif [ "$operation" = switch ]; then
+    case "$target" in main|основной) target=$MAIN;; backup|запасной) target=$BACKUP;; esac
+  else
+    return 1
+  fi
+  new=$(index_of "$target") || { result="канал недоступен для основного маршрута"; return 1; }
+  if ! link_up "$target" || ! check "$target" fresh; then
+    result="канал $target не отвечает"
+    return 1
+  fi
+  epoch now
+  if [ "$now" -ge "$deadline" ] || [ -n "$STOP" ]; then
+    result="истекло время операции или сторож останавливается"
+    return 1
+  fi
+  { read -r old_force &lt; "$FORCEF"; } 2&gt;/dev/null
+  if ! ip route replace blackhole default metric 200 table "$TABLE" 2&gt;/dev/null ||
+     ! set_active "$new" || ! operation_route_ok "$target"; then
+    restore_route
+    result="не удалось применить маршрут через $target"
+    return 1
+  fi
+  if [ "$operation" = swap ]; then
+    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$BACKUP $MAIN"; then
+      if [ -n "$old_force" ] &amp;&amp; ! operation_write "$FORCEF" "$old_force"; then
+        log "не удалось восстановить ручной выбор $old_force"
+      fi
+      restore_route
+      result="не удалось сохранить роли MAIN и BACKUP"
+      return 1
+    fi
+    reverse_pair
+    idx=0; forced=""
+    result="MAIN: $MAIN · BACKUP: $BACKUP. Автовыбор включён."
+    log "Смена ролей: $result"
+    ev role-swap "$result"
+  else
+    if ! operation_write "$FORCEF" "$target"; then
+      restore_route
+      result="не удалось сохранить ручной выбор"
+      return 1
+    fi
+    idx=$new; forced=$target
+    [ "$old" != "$target" ] &amp;&amp; log "ПЕРЕКЛЮЧЕНИЕ вручную на $target"
+    result="активен $target (выбран вручную)"
+    ev force "ручное переключение на $target"
+  fi
+  [ "$old" != "$target" ] &amp;&amp; ct_flush "$old"
+  fails=0; qbad=0; both_flag=0; epoch last_sw
+  local k
+  for k in "${!TUNS[@]}"; do OKS[$k]=0; QOK[$k]=1; RDEAD[$k]=0; RNEXT[$k]=0; done
+  return 0
+}
+
+handle_operation(){
+  [ -z "$ROUTE" ] &amp;&amp; [ -f "$OPF" ] || return 0
+  local token deadline operation target result rc now
+  read -r token deadline operation target &lt; "$OPF" || return 0
+  [[ $token =~ ^[a-zA-Z0-9]{6}$ &amp;&amp; $deadline =~ ^[0-9]{1,10}$ ]] || return 0
+<span class="c">  # Забираем запрос до первого изменения: перезапуск не должен выполнить swap дважды.</span>
+  rm -f -- "$OPF" || return 1
+  epoch now
+  result="операция $operation отклонена"; rc=1
+  if [ "$now" -lt "$deadline" ] &amp;&amp; apply_operation "$operation" "$target" "$deadline"; then
+    [ "$operation" = auto ] &amp;&amp; result="автоматический выбор канала включён"
+    rc=0
+  else
+    ev operation-failed "$operation: $result"
+  fi
+  log "$result"
+  write_state
+<span class="c">  # Ответ публикуется после освобождения замка: следующая команда может стартовать сразу.</span>
+  exec 6&gt;&amp;-
+  operation_write "$OPF.result" "$token $rc $result"
+}
+
 <span class="c"># Пауза — sleep &amp; wait, а не read -t на пустом канале: read -t в bash 5.1 может пропустить свой таймер и ждать вечно</span>
 <span class="c"># (awg-guard так простоял 4,5 дня: служба active, цикл стоит). Цена — один процесс на проход; TERM прерывает wait сразу.</span>
 <span class="c"># сторож дополнительного маршрута сдвинут на полпаузы от основного: иначе (оба стартуют вместе) они читают цепочки</span>
@@ -1507,6 +1636,14 @@ while true; do
   ensure_tunnels
   prepare
   epoch now
+
+  if [ -z "$ROUTE" ] &amp;&amp; [ -f "$OPF" ]; then
+<span class="c">    # В отличие от клиентской блокировки, эта защищает сам запрос после завершения клиента.</span>
+    if { exec 6&gt;"$OPF.gate"; } 2&gt;/dev/null; then
+      flock -n 6 &amp;&amp; handle_operation
+      exec 6&gt;&amp;-
+    fi
+  fi
 
 <span class="c">  # ---- ручное управление ----</span>
   if [ -s "$FORCEF" ]; then
@@ -1619,7 +1756,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 577 строк">Показать целиком · 577 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 714 строк">Показать целиком · 714 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR
@@ -2561,6 +2698,7 @@ LASTREP=$DD/notify.lastreport
 [ -r "$DD/awg.env" ] &amp;&amp; . "$DD/awg.env"
 [ -r "$DD/telegram.env" ] &amp;&amp; . "$DD/telegram.env"
 TABLE=${TABLE:-0}; MAIN=${MAIN:-awgmain}; BACKUP=${BACKUP:-}; TUNS="$MAIN${BACKUP:+ $BACKUP}${TUNNELS_EXTRA:+ $TUNNELS_EXTRA}"
+CONFIG_MAIN=$MAIN; CONFIG_BACKUP=$BACKUP
 REPORT_TIME=${REPORT_TIME:-0900}   # время суточного отчёта ЧЧММ по часам роутера (можно задать в telegram.env)
 H=$(hostname)
 
@@ -2570,8 +2708,24 @@ trunc(){ cut -c1-"$1" | iconv -c -f UTF-8 -t UTF-8; }   # обрезка без 
 send() { "$DD/notify.sh" --html "$1" &gt;/dev/null 2&gt;&amp;1; }
 hum()  { awk -v b="$1" 'BEGIN{split("B KB MB GB TB",u," "); i=1; while(b&gt;=1024&amp;&amp;i&lt;5){b/=1024;i++}; f=(i==1?"%d %s":"%.1f %s"); printf f, b, u[i]}'; }
 cnt()  { cat "/sys/class/net/$1/statistics/$2_bytes" 2&gt;/dev/null || echo 0; }
+load_roles() {
+  local pair
+  MAIN=$CONFIG_MAIN; BACKUP=$CONFIG_BACKUP
+  if [ -n "$BACKUP" ] &amp;&amp; [ "$MAIN" != "$BACKUP" ] &amp;&amp; [[ " ${ROUTE_ONLY:-} " != *" $BACKUP "* ]] &amp;&amp;
+     { read -r pair &lt; "$DD/awg-roles"; } 2&gt;/dev/null &amp;&amp; [ "$pair" = "$BACKUP $MAIN" ]; then
+    MAIN=$CONFIG_BACKUP; BACKUP=$CONFIG_MAIN
+  fi
+}
 hs_age() {
   local ts
+  if [[ " ${XRAY_TUNNELS:-} " = *" $1 "* ]]; then
+    if { read -r ts &lt; "${AWG_RUN:-/run}/awg-chk-$1"; } 2&gt;/dev/null &amp;&amp; [[ $ts =~ ^[0-9]{1,10}$ ]]; then
+      echo $(( $(date +%s) - 10#$ts ))
+    else
+      echo -1
+    fi
+    return
+  fi
   ts=$($AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}')
   if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi
 }
@@ -2620,7 +2774,7 @@ evcount() { awk -F'|' -v w=$(( $(date +%s) - 86400 )) -v t="$1" '$2==t &amp;&amp
 backup_secs() {
   awk -F'|' -v now="$(date +%s)" 'BEGIN{w=now-86400; s=0; on=0; st=0}
     $2=="switch" { if(!on){on=1; st=($1&lt;w?w:$1)} }
-    $2=="return" { if(on){on=0; e=$1; if(e&gt;st) s+=e-st} }
+    ($2=="return" || $2=="role-swap") { if(on){on=0; e=$1; if(e&gt;st) s+=e-st} }
     END{ if(on) s+=now-st; print s+0 }' "$EV" 2&gt;/dev/null || echo 0
 }
 delta() {
@@ -2636,6 +2790,7 @@ save_base() { local i; for i in $TUNS; do echo "$i $(cnt "$i" rx) $(cnt "$i" tx)
 <span class="c"># ---------- суточный отчёт ----------</span>
 report() {
   local a m b ip up body journal evs t i
+  load_roles
   a=$(active); m=$(hs_age "$MAIN"); b=-1; [ -n "$BACKUP" ] &amp;&amp; b=$(hs_age "$BACKUP"); ip=$(extip "$a")
   up=$(awk '{s=int($1); printf "%dд %dч %dм", s/86400, s%86400/3600, s%3600/60}' /proc/uptime)
   evs=$(grep -E 'ПЕРЕКЛЮЧЕНИЕ|ВОЗВРАТ|ВОССТАНОВЛЕН|не отвечает' "$LOGF" 2&gt;/dev/null | tail -5 | trunc 110)
@@ -2683,6 +2838,10 @@ on_line() {
 <span class="c">  # основного канала не идёт</span>
   if [[ $l =~ ^[0-9-]+\ [0-9:]+\ маршрут\ ([a-z][a-z0-9]{0,11}):\  ]]; then rt=${BASH_REMATCH[1]}; evf=/dev/null; fi
   case "$l" in
+    *"Смена ролей: MAIN:"*)
+      echo "$now|role-swap" &gt;&gt; "$evf"
+      title="🔁 Роли MAIN и BACKUP изменены"
+      extra="${l#*Смена ролей: }" ;;
     *ДЕГРАДАЦИЯ*)
       echo "$now|switch" &gt;&gt; "$evf"
       title="📉 Канал деградировал, переключение на ${l##* }"
@@ -2739,6 +2898,7 @@ chk() {   # $1=имя $2=1 если плохо $3=тревога $4=восста
 monitor() {
   local a bad
   while sleep 60; do
+    load_roles
     if [ -n "$BACKUP" ]; then
       a=$(hs_age "$BACKUP"); bad=0; { [ "$a" -lt 0 ] || [ "$a" -gt 300 ]; } &amp;&amp; bad=1
       chk backup "$bad" "⚠️ Запасной канал потерян: при падении основного переключаться некуда" "✅ Запасной канал восстановлен"
@@ -2776,7 +2936,7 @@ case "${1:-daemon}" in
   *)      echo "использование: $0 [daemon|report|test]"; exit 1 ;;
 esac
 EOF
-chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 232 строк">Показать целиком · 232 строк</button></figure>
+chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 255 строк">Показать целиком · 255 строк</button></figure>
   </div></div>
 
   <div class="step"><div class="sn">10.4</div><div class="sb">
@@ -2820,6 +2980,7 @@ systemctl enable --now awg-notify</code></pre></figure>
   <h3>Управление и проверка: awgctl и awg-selftest</h3>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">команды</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>awgctl status<span class="c">                 # активный канал, handshake, потери и RTT каждого туннеля</span>
 awgctl switch backup<span class="c">          # вручную на запасной (или на имя туннеля); пока канал жив</span>
+awgctl swap<span class="c">                   # поменять MAIN и BACKUP с проверкой нового маршрута</span>
 awgctl auto<span class="c">                   # вернуть автоматический выбор</span>
 awgctl events 30<span class="c">              # последние события: переключения, деградации, остановки</span>
 awgctl stats 7<span class="c">                # статистика за 7 дней: сколько времени не на основном</span>
@@ -2841,7 +3002,7 @@ awgctl drift<span class="c">                  # сверка правил и с�
   <img src="docs/img/panel-overview.png" alt="Веб-панель: обзор" loading="lazy" width="1440" height="1608">
   <ul>
     <li><b>Обзор</b>: состояние, активный канал, handshake, скорость, доля времени на основном канале, схема подключения, график трафика за 10 минут и за сутки, события, службы. Кнопка «Перезагрузить» (она же на странице «Роутер») перезагружает роутер целиком: нужен пароль, перезагрузка начинается через 5 секунд, во время обновления недоступна; событие попадает в журнал и в Telegram, а страница сама откроется, когда роутер вернётся.</li>
-    <li><b>Туннели</b>: карточки с полосой доступности за сутки (адрес сервера скрыт до нажатия на «глаз»), «Активировать», «Автовыбор», тест (HTTPS к трём адресам, DNS через туннель, внешний IP, MTU), перезапуск. «Настроить» открывает редактор: форма по разделам с проверкой значений, предпросмотр изменений построчно, правка текстом и замена файлом, история версий с возвратом, качество (RTT, потери, замер скорости), экспорт, порядок и удаление. Ключи в браузер не передаются; если туннель с новым конфигом не поднимется, вернётся прежний.</li>
+    <li><b>Туннели</b>: карточки с полосой доступности за сутки (адрес сервера скрыт до нажатия на «глаз»), «Активировать», «Автовыбор», «Поменять роли» (новый MAIN сохраняется после перезагрузки), тест (HTTPS к трём адресам, DNS через туннель, внешний IP, MTU), перезапуск. «Настроить» открывает редактор: форма по разделам с проверкой значений, предпросмотр изменений построчно, правка текстом и замена файлом, история версий с возвратом, качество (RTT, потери, замер скорости), экспорт, порядок и удаление. Ключи в браузер не передаются; если туннель с новым конфигом не поднимется, вернётся прежний.</li>
     <li><b>Импорт</b>: перетащите <code>.conf</code>, вставьте текст или ссылку <code>vpn://</code> из AmneziaVPN («Поделиться» → ключ) — панель разберёт конфиг на роутере и предложит создать новый туннель или заменить конфиг существующего.</li>
     <li><b>Клиенты</b>: какие устройства LAN сейчас идут через туннели, с именами из DHCP и числом соединений.</li>
     <li><b>Маршрутизация</b>: таблица и метка PBR, kill switch, домены через туннель, исключения, защита от утечек, подсети VPN-сервера, облако UniFi. Изменения применяются сразу: нужные службы перезапускаются или включаются.</li>
