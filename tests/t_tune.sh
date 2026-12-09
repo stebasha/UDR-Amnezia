@@ -58,7 +58,7 @@ ck "client: один HTTPS-узел не отвечает: набор работ
 ck "client: перебор уточняет лучший набор (Jmax 30)" 'grep -q "лучший набор №6 .*Jmax=30" $T/r1'
 ck "client: в конце исходный конфиг на месте, сервер не трогался" 'cmp -s $DD/backup.conf $T/bk0 && cmp -s $STUB/applied.awgbackup $T/bk0 && [ ! -e $STUB/vps.log ] && [ ! -e $DD/backup.conf.pre-tune ]'
 ck "client: S1/S2/H не менялись ни в одном наборе" '! awk -F"\t" "!/^#/ {print \$8}" $DD/tune.tsv | grep -q -E "S1|H1"'
-ck "события" 'grep -q "|tune|подбор обфускации awgbackup: начат" $DD/events.log && grep -q "лучший №1" $DD/events.log'
+ck "события" 'grep -q "|tune|подбор обфускации awgbackup: начат" $DD/events.log && grep -q "лучший №6" $DD/events.log'
 ck "apply: нерабочий набор не ставится" '! "$TN" apply 5 > $T/o && grep -q "не заработал" $T/o && cmp -s $DD/backup.conf $T/bk0'
 "$TN" apply 1 > $T/o 2>&1
 ck "apply 1: Jc/Jmin/Jmax набора на роутере, туннель работает" '[ $? = 0 ] && grep -q "^Jc = 3" $DD/backup.conf && grep -q "^Jmax = 50" $DD/backup.conf && grep -q "^S1 = 30" $DD/backup.conf'

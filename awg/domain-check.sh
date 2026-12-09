@@ -4,6 +4,7 @@
 # Показывает: адреса домена (через DNS роутера и через DoH в туннеле), правила набора (TUN_DOMAINS / DIRECT_DOMAINS /
 # UI_DOMAINS), попали ли адреса в ipset, ответ HTTPS через активный туннель и через WAN, итог: «блокируется напрямую»,
 # «работает везде», «не работает и через туннель» и т.п. Ничего не меняет.
+iptables(){ command iptables -w 10 "$@"; }
 DD=${DD:-/data/awg}
 [ -r "$DD/awg.env" ] && . "$DD/awg.env"
 STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}
@@ -28,7 +29,7 @@ echo "Активный туннель: ${active:-нет}, WAN: ${wan:-?}"
 echo
 
 loc=$(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | sort -u)
-rules=$(iptables -w 2 -t mangle -S AWG_DIRECT_POST 2>/dev/null)
+rules=$(iptables -t mangle -S AWG_DIRECT_POST 2>/dev/null)
 in_set(){ ipset test "$1" "$2" >/dev/null 2>&1; }
 # AWG_KEEP — list:set. В userspace ipset test для него проверяет имя набора, а не адрес.
 keep_sets=$(ipset save AWG_KEEP 2>/dev/null | awk '$1=="add" && $2=="AWG_KEEP" {print $3}')
