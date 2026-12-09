@@ -13,7 +13,7 @@
     ['self-reconnect', T('Переподключить облако'), 'refresh', T('Сбросить соединения роутера с облаком UniFi, чтобы они пошли новым путём.')],
     ['report', T('Отчёт для помощи'), 'file', T('Обезличенный отчёт (ключи, токены и IP скрыты) — приложить к issue на GitHub.')],
   ];
-  PAGES.tools = function (main) {
+  function toolOutput() {
     const out = el('div', { class: 'out', 'aria-live': 'polite' }, el('div', { class: 'empty' }, T('Выберите инструмент — вывод появится здесь.')));
     const status = el('span', { class: 'muted small' });
     const dl = el('span');
@@ -51,15 +51,31 @@
       S.timers.push(polling);
       poll();
     }
+    return { outCard, runTool, running: () => polling !== null };
+  }
+
+  function domainTool(runTool) {
+    const dom = el('input', { class: 'input', placeholder: 'youtube.com', 'aria-label': T('Домен'), autocapitalize: 'off', spellcheck: 'false' });
+    const details = el('input', { type: 'checkbox' });
+    const form = el('form', null,
+      el('div', { class: 'input-group' }, dom, el('button', { type: 'submit', class: 'btn primary' }, icon('search', 'sm'), T('Проверить'))),
+      el('label', { class: 'row small' }, details, T('Сравнить доступность HTTPS через туннель и напрямую')));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const domain = dom.value.trim();
+      if (domain) runTool({ tool: 'domain-check', domain, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
+    });
+    return card(T('Проверка домена'), form, { icon: 'globe' });
+  }
+
+  PAGES.tools = function (main) {
+    const { outCard, runTool, running } = toolOutput();
     const tiles = TOOLS.map(([k, name, ic, desc]) => el('div', { class: 'card tool' },
       el('div', { class: 'ti' }, el('span', { class: 'ib' }, icon(ic)), name), el('p', null, desc),
       el('div', null, el('button', { class: 'btn sm', onclick: async () => {
         if ((k === 'selftest-full' || k === 'switch-test') && !await confirmBox(name, k === 'switch-test' ? T('Основной канал будет «уронен» флагом на время теста. Трафик PBR ненадолго уйдёт на запасной канал.') : T('Туннели будут кратко отключены: трафик PBR остановится на несколько секунд.'), T('Запустить'))) return;
         runTool({ tool: k }, name);
       } }, icon('play', 'sm'), T('Запустить')))));
-    const dom = el('input', { class: 'input', placeholder: 'youtube.com', autocapitalize: 'off', spellcheck: 'false' });
-    const domGo = () => { if (dom.value.trim()) runTool({ tool: 'domain-check', domain: dom.value.trim() }, T('Проверка ') + dom.value.trim()); };
-    dom.addEventListener('keydown', (e) => { if (e.key === 'Enter') domGo(); });
     const mtuSel = el('select', { class: 'input' });
     const spSel = el('select', { class: 'input' }), spSize = el('select', { class: 'input' }, [5, 10, 25, 50].map((x) => el('option', { value: x, selected: x === 10 }, x + T(' МБ'))));
     const pgSel = el('select', { class: 'input' }), pgHost = el('input', { class: 'input', value: '1.1.1.1', spellcheck: 'false', autocapitalize: 'off' });
@@ -82,12 +98,11 @@
       replace(spSel, el('option', { value: 'all' }, T('все туннели и WAN')), opts(), el('option', { value: 'wan' }, T('WAN напрямую (') + (ov.wan.if || '?') + ')'));
       replace(pgSel, opts(), el('option', { value: 'wan' }, T('WAN напрямую')));
     }).catch(() => {});
-    const watchDone = async () => { await new Promise((r) => setTimeout(r, 2000)); for (let i = 0; i < 300 && polling; i++) await new Promise((r) => setTimeout(r, 1000)); loadSp().catch(() => {}); };
+    const watchDone = async () => { await new Promise((r) => setTimeout(r, 2000)); for (let i = 0; i < 300 && running(); i++) await new Promise((r) => setTimeout(r, 1000)); loadSp().catch(() => {}); };
     add(main, [
       head(T('Инструменты')),
       el('div', { class: 'grid g-2e' },
-        card(T('Проверка домена'), el('div', null, el('p', { class: 'muted small' }, T('Куда пойдёт сайт, открывается ли он через туннель и напрямую, попал ли в наборы доменов.')),
-          el('div', { class: 'input-group' }, dom, el('button', { class: 'btn primary', onclick: domGo }, icon('search', 'sm'), T('Проверить')))), { icon: 'globe' }),
+        domainTool(runTool),
         card(T('Подобрать и применить MTU'), el('div', null, el('p', { class: 'muted small' }, T('Найти MTU для туннеля и сразу записать его в конфиг (туннель перезапустится).')),
           el('div', { class: 'input-group' }, mtuSel, el('button', { class: 'btn', onclick: async () => {
             if (!await confirmBox(T('MTU для ') + mtuSel.value, T('Туннель будет перезапущен с новым MTU.'), T('Подобрать и применить'))) return;

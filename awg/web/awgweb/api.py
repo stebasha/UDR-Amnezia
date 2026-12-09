@@ -316,8 +316,11 @@ def api_tool(h, d):
         dom = v_domains(str(d.get("domain", "")))
         if not dom or " " in dom:
             raise ValueError("укажите один домен")
-        h.act("tool", {k: dom})
-        return {"job": JOBS.start(k + dom, [os.path.join(DD, "domain-check.sh"), dom], 120)}
+        mode = d.get("mode", "compare")
+        if mode not in ("route", "compare"):
+            raise ValueError("режим проверки: маршрут или доступность")
+        h.act("tool", {k: dom, "mode": mode})
+        return {"job": JOBS.start(k + mode + dom, [os.path.join(DD, "domain-check.sh"), dom, mode], 120)}
     if k == "speedtest":
         mb = int(d.get("mb", 10)) if str(d.get("mb", "10")).isdigit() else 10
         if mb not in (5, 10, 25, 50, 100):

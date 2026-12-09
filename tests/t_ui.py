@@ -89,9 +89,20 @@ def main():
                 page.goto(URL + "#/routing")
                 card = page.locator(".card", has=page.get_by_text("Списки, GeoIP и исключения", exact=True))
                 expect(card.first).to_be_visible()
-                txt = card.first.inner_text()
-                check("маршрутизация: исключения в обе стороны — в форме списков и GeoIP",
-                      all(k in txt for k in ("LISTS_MODE", "GEO_COUNTRIES", "DIRECT_DOMAINS", "TUN_DOMAINS")), txt[:300])
+                mode = card.locator("select").first
+                mode.select_option("geoip")
+                expect(card.get_by_text("IPv4-адреса выбранных стран идут напрямую.")).to_be_visible()
+                card.locator("summary").click()
+                search = card.get_by_role("searchbox")
+                search.fill("Китай")
+                china = card.get_by_role("checkbox", name="Китай (CN)", exact=True)
+                expect(china).to_be_visible()
+                china.check()
+                expect(card.locator("summary")).to_contain_text("Китай")
+                mode.select_option("blocked")
+                expect(search).not_to_be_visible()
+                check("маршрутизация: общий экран содержит проверку домена",
+                      page.get_by_role("textbox", name="Домен", exact=True).count() == 1)
                 check("маршрутизация: отдельных форм доменов и исключений больше нет",
                       page.get_by_text("Исключения: напрямую мимо туннеля", exact=True).count() == 0)
             step("форма списков", lists_form)

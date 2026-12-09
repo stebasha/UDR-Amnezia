@@ -204,7 +204,7 @@ case "${1:-status}" in
   dedup)   exec "$DD/failover.sh" dedup;;
   diagnose|diag) exec "$DD/diagnose.sh";;
   ping)    shift; cmd_ping "$@";;
-  domain|domain-check) exec "$DD/domain-check.sh" "$2";;
+  domain|domain-check) exec "$DD/domain-check.sh" "$2" "${3:-compare}";;
   report)  shift; exec "$DD/report.sh" "$@";;
   drift)   shift; exec "$DD/drift.sh" "$@";;
   vps)     shift; exec "$DD/vps.sh" "$@";;

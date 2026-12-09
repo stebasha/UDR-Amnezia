@@ -313,6 +313,11 @@ def main():
         check("проверка домена выполняется", s == 200 and "Домен: youtube.com" in j["out"] and "TUN_DOMAINS" in j["out"], j)
         s, j = a.post("/api/tool", {"tool": "domain-check", "domain": "a.com; reboot"})
         check("проверка домена: имя проверяется", s == 400, j)
+        s, j = job(a, {"tool": "domain-check", "domain": "youtube.com", "mode": "route"})
+        check("проверка только маршрута пропускает HTTPS-пробы", s == 200 and "Маршрут IPv4" in j["out"]
+              and "Доступность" not in j["out"], j)
+        s, j = a.post("/api/tool", {"tool": "domain-check", "domain": "youtube.com", "mode": "unknown"})
+        check("проверка домена отклоняет неизвестный режим", s == 400, j)
         s, j = job(a, {"tool": "diagnose"}, 120)
         check("диагностика выполняется", s == 200 and j["done"] and len(j["out"]) > 100, j)
 

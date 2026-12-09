@@ -47,13 +47,28 @@ is_active(){ local f; for f in "$STATEB" "$STATEB"-*; do [ -f "$f" ] && grep -qx
 
 # measure ТУННЕЛЬ НАЧАЛО → M_OK M_HS M_LOSS M_RTT M_MBPS M_SCORE
 measure(){
-  local t=$1 t0=$2 i a c ok=0 n=0 sum=0 out
+  local t=$1 t0=$2 i a c ok=0 n=0 sum=0 out https_ok=0 https_n=0 https_loss
   M_OK=0; M_HS=-1; M_LOSS=100; M_RTT=0; M_MBPS=0; M_SCORE=0
+  if [ "${3:-}" != base ]; then
+    # Канал без PersistentKeepalive может ждать первый пакет перед handshake.
+    curl -sk -o /dev/null --connect-timeout 2 -m 2 --interface "$t" https://1.1.1.1/ 2>/dev/null
+  fi
   for i in $(seq 1 "$TUNE_WAIT"); do a=$(hs_age "$t"); [ "$a" -ge 0 ] && [ "$a" -le $(( $(date +%s) - t0 + 1 )) ] && break; sleep 1; done
   a=$(hs_age "$t"); [ "$a" -ge 0 ] && [ "$a" -le $(( $(date +%s) - t0 + 1 )) ] || return 0
   M_HS=$(( $(date +%s) - t0 - a )); [ "$M_HS" -lt 0 ] && M_HS=0; [ "${3:-}" = base ] && M_HS=0   # текущий набор: handshake уже был
-  c=$(curl -sk -o /dev/null --connect-timeout 4 -m 8 --interface "$t" -w '%{http_code}' https://1.1.1.1/ 2>/dev/null)
-  { [ -n "$c" ] && [ "$c" != 000 ]; } || return 0
+  # Два прохода по независимым узлам: одиночный таймаут не бракует набор,
+  # а одиночный успешный ответ не делает нестабильный набор рабочим.
+  for i in 1 2; do
+    for a in $TARGETS; do
+      https_n=$((https_n+1))
+      if c=$(curl -sk -o /dev/null --connect-timeout 2 -m 3 --interface "$t" -w '%{http_code}' "https://$a/" 2>/dev/null) &&
+         [[ $c =~ ^[1-5][0-9]{2}$ ]]; then
+        https_ok=$((https_ok+1))
+      fi
+    done
+  done
+  https_loss=$(( (https_n-https_ok)*100/https_n ))
+  [ "$https_ok" -ge 3 ] || return 0
   M_OK=1
   out=$(ping -I "$t" -c 10 -i 0.2 -W 1 -q 1.1.1.1 2>/dev/null)
   M_LOSS=$(echo "$out" | awk '/packet loss/{for(k=1;k<=NF;k++) if($k ~ /%/){gsub("%","",$k); print int($k); exit}}'); M_LOSS=${M_LOSS:-100}
@@ -67,12 +82,13 @@ measure(){
     done; done
     M_LOSS=$(( (n-ok)*100/n )); [ $ok -gt 0 ] && M_RTT=$(( sum/ok ))
   fi
+  [ "$https_loss" -le "$M_LOSS" ] || M_LOSS=$https_loss
   if [ "$TUNE_SPEED" = yes ]; then
     c=$(curl -s -o /dev/null -m 15 --interface "$t" -w '%{speed_download}' "$SPEED_URL/__down?bytes=5000000" 2>/dev/null)
     M_MBPS=$(awk -v b="${c:-0}" 'BEGIN{printf "%.1f", b*8/1000000}')
   fi
-  # оценка: рабочий набор — от 1; минус потери, задержка и долгий handshake (дольше 3 с), плюс скорость (до 200 Мбит/с)
-  M_SCORE=$(awk -v l="$M_LOSS" -v r="$M_RTT" -v h="$M_HS" -v s="$M_MBPS" 'BEGIN{x=100-l-r/10-(h>3?(h-3)*2:0); if (x<1) x=1; if (s>200) s=200; printf "%d", x+s/2}')
+  # Потери важнее скорости: быстрый набор с потерями не должен выиграть за счёт одного замера.
+  M_SCORE=$(awk -v l="$M_LOSS" -v r="$M_RTT" -v h="$M_HS" -v s="$M_MBPS" 'BEGIN{penalty=r/10+(h>3?(h-3)*2:0); if (penalty>40) penalty=40; if (s>200) s=200; printf "%d", (100-l)*100+41-penalty+s/25}')
 }
 gen_client(){  # набор i: сначала знакомые разные по размеру, дальше случайные
   case "$1" in

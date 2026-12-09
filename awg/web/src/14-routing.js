@@ -18,7 +18,7 @@
     LEAK_GUARD: { t: 'bool', hint: T('Запрет выхода трафика PBR-устройств в WAN мимо туннеля — вторая линия защиты после blackhole.') },
     LEAK_V6: { t: 'choice', opts: [['block', T('Блокировать')], ['route', T('Через туннель')], ['off', T('Не трогать')]], hint: T('IPv6 устройств под PBR: «Блокировать» (по умолчанию) — устройства идут по IPv4 через туннель; «Через туннель» — IPv6 тоже идёт через туннель, если сервер выдал туннелю IPv6-адрес (иначе отклоняется); «Не трогать» — IPv6 идёт мимо туннеля.') },
     LISTS_MODE: { t: 'choice', opts: [['off', T('Всё (как настроено в UniFi)')], ['blocked', T('Только заблокированное')], ['geoip', T('Всё, кроме выбранных стран')]], hint: T('Для устройств под PBR (и дополнительных маршрутов). «Только заблокированное» — через туннель идут только адреса из списков заблокированного, остальное напрямую. «Всё, кроме стран» — напрямую идут только адреса выбранных стран (умный дом с серверами в Китае, местные сервисы), остальное через туннель. Сужает то, что UniFi уже отправила в туннель: для «Всё, кроме стран» правило PBR устройства должно вести весь его трафик (назначение — Internet).') },
-    GEO_COUNTRIES: { t: 'text', ph: 'ru cn by kz', hint: T('Коды стран через пробел; их адреса идут напрямую в режиме «Всё, кроме выбранных стран».') },
+    GEO_COUNTRIES: { t: 'countries', hint: T('IPv4-адреса выбранных стран идут напрямую.') },
     LIST_URLS: { t: 'list', ph: 'https://antifilter.download/list/allyouneed.lst', hint: T('Списки заблокированного (по сети IPv4 на строку). Пусто — antifilter.download. Обновляются раз в сутки; не скачались — остаются прежние.') },
     DNS_INTERCEPT: { t: 'bool', hint: T('Устройства с «зашитым» DNS (8.8.8.8, 114.114.114.114 — телевизоры, умный дом) спрашивают DNS у роутера: домены через туннель, исключения и правила UniFi по доменам работают и для них. Чтобы сам роутер спрашивал DNS через туннель — включите «Весь DNS роутера через туннель». Фильтр контента UniFi не обходится.') },
     DNS_CLIENTS: { t: 'list', ph: '192.168.1.50\n192.168.1.64/28', hint: T('Чей DNS перехватывать. Пусто — вся LAN.') },
@@ -34,8 +34,33 @@
     if (!SETTINGS_CACHE || force) SETTINGS_CACHE = await api('/api/settings');
     return SETTINGS_CACHE;
   }
+  function countryPicker(value) {
+    const chosen = new Set(value.toLowerCase().split(/[\s,]+/).filter(Boolean));
+    const display = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([LANG], { type: 'region' }) : null;
+    const codes = ('ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw').split(' ');
+    const name = (code) => (display ? display.of(code.toUpperCase()) : code.toUpperCase());
+    const all = [...new Set([...codes, ...chosen])].sort((a, b) => name(a).localeCompare(name(b), LANG));
+    const search = el('input', { class: 'input', type: 'search', placeholder: T('Название страны или код'), 'aria-label': T('Название страны или код') });
+    const list = el('div', { class: 'stack country-list' });
+    const selected = el('summary');
+    function updateSummary() {
+      selected.textContent = chosen.size ? [...chosen].map(name).sort((a, b) => a.localeCompare(b, LANG)).join(', ') : T('Выбрать страны');
+    }
+    const items = all.map((code) => {
+      const cb = el('input', { type: 'checkbox', checked: chosen.has(code), value: code });
+      cb.addEventListener('change', () => { if (cb.checked) chosen.add(code); else chosen.delete(code); updateSummary(); });
+      return [el('label', { class: 'row' }, cb, name(code) + ' (' + code.toUpperCase() + ')'), name(code).toLowerCase() + ' ' + code];
+    });
+    add(list, items.map(([node]) => node));
+    search.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      for (const [node, label] of items) node.classList.toggle('hidden', !label.includes(q));
+    });
+    updateSummary();
+    return { node: el('details', null, selected, search, list), value: () => [...chosen].sort().join(' ') };
+  }
   function settingsForm(title, ic, keys, data, note) {
-    const ctl = {};
+    const ctl = {}, fields = {};
     const rows = keys.map((k) => {
       const sp = SPEC[k], v = data.values[k] || '';
       let c;
@@ -46,6 +71,9 @@
       } else if (sp.t === 'choice') {
         const s = el('select', { class: 'input' }, sp.opts.map(([val, name]) => el('option', { value: val, selected: v === val }, name)));
         c = s; ctl[k] = () => s.value;
+      } else if (sp.t === 'countries') {
+        const picker = countryPicker(v);
+        c = picker.node; ctl[k] = picker.value;
       } else if (sp.t === 'list') {
         const ta = el('textarea', { class: 'input', placeholder: sp.ph || '', spellcheck: 'false', rows: 3 });
         ta.value = v.split(/\s+/).filter(Boolean).join('\n');
@@ -55,9 +83,19 @@
         c = sp.unit ? el('div', { class: 'input-group' }, inp, el('span', { class: 'muted row' }, sp.unit)) : inp;
         ctl[k] = () => inp.value.trim();
       }
-      return el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, TM(data.labels[k] || k)), el('span', null, sp.hint), el('div', { class: 'small muted mono' }, k)),
+      fields[k] = c;
+      return el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, TM(data.labels[k] || k)), el('span', null, sp.hint)),
         el('div', { class: 'ctl' + (sp.t === 'bool' ? ' auto' : '') }, c));
     });
+    if (fields.LISTS_MODE) {
+      const setVisibility = () => {
+        for (const [key, mode] of [['GEO_COUNTRIES', 'geoip'], ['LIST_URLS', 'blocked']]) {
+          if (fields[key]) fields[key].closest('.setting').classList.toggle('hidden', ctl.LISTS_MODE() !== mode);
+        }
+      };
+      fields.LISTS_MODE.addEventListener('change', setVisibility);
+      setVisibility();
+    }
     const save = el('button', { class: 'btn primary' }, icon('check', 'sm'), T('Применить'));
     const res = el('div', { class: 'res hidden' });
     save.addEventListener('click', () => busy(save, async () => {
@@ -94,14 +132,19 @@
       el('div', null, el('div', { class: 'small muted' }, T('Маршруты в таблице ') + (p.TABLE || '')),
         el('pre', { class: 'res' }, ov.pbr.routes.join('\n') || T('(пусто)')))),
     { icon: 'route', right: el('a', { class: 'btn sm', href: '#/tools' }, T('Проверить')) });
+    const { outCard, runTool } = toolOutput();
+    outCard.classList.add('hidden');
     replace(body,
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Какие устройства идут через туннель, задаётся в UniFi Network: Settings → Routing → Policy-Based Routes (профиль '), el('b', null, p.RAIL_IF || '—'), T('). Здесь — то, что работает поверх: домены, исключения, защита от утечек.'))),
-      pbr,
+      domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); }),
+      outCard,
       // всё, что решает «туннель или напрямую», — в одной форме: режим, страны и исключения в обе стороны
       settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus()),
+      el('details', null, el('summary', null, T('Дополнительные настройки')),
+      pbr,
       settingsForm(T('Защита от утечек'), 'shield', ['LEAK_GUARD', 'LEAK_V6'], d),
       settingsForm(T('DNS устройств'), 'search', ['DNS_INTERCEPT', 'DNS_CLIENTS', 'DNS_BLOCK_DOT', 'DNS_ALL_TUNNEL'], d),
       settingsForm(T('VPN-сервер роутера'), 'users', ['EXTRA_SUBNETS'], d),
-      settingsForm(T('Облако UniFi'), 'globe', ['UI_FIX', 'UI_DOMAINS', 'UI_DNS'], d));
+      settingsForm(T('Облако UniFi'), 'globe', ['UI_FIX', 'UI_DOMAINS', 'UI_DNS'], d)));
   };
 

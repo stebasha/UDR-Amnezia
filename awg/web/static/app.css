@@ -425,3 +425,5 @@ details.fgroup[open] > summary { margin-bottom: 12px; }
 /* ---------- безопасность (1.10) */
 .score { font-size: 34px; font-weight: 700; line-height: 1.1; }
 .score.ok { color: var(--ok); } .score.warn { color: var(--warn); } .score.crit { color: var(--crit); }
+
+.country-list { max-height: 15rem; overflow: auto; margin-top: .5rem; }
