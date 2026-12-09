@@ -69,10 +69,22 @@
   function closeTop() { const m = document.querySelectorAll('.modal-bg'); if (m.length) m[m.length - 1].remove(); }
 
   PAGES.tunnels = function (main) {
-    const autoBtn = el('button', { class: 'btn hidden', onclick: async () => { try { ok((await api('/api/tunnel/auto', {})).msg); load(); } catch (e) { err(e); } } }, icon('refresh'), T('Автовыбор канала'));
+    async function operation(path, data) {
+      try {
+        const x = await api('/api/tunnel/' + path, data);
+        (x.ok ? ok : err)(x.msg);
+        await load();
+      } catch (e) { err(e); }
+    }
+    const autoBtn = el('button', { class: 'btn hidden', onclick: () => busy(autoBtn, () => operation('auto', {})) }, icon('refresh'), T('Автовыбор канала'));
+    const swapBtn = el('button', { class: 'btn hidden', onclick: async () => {
+      if (await confirmBox(T('Поменять MAIN ↔ BACKUP?'), T('Новый MAIN станет приоритетным после перезагрузки. Ручной выбор будет снят.'), T('Поменять роли'))) {
+        await busy(swapBtn, () => operation('swap', {}));
+      }
+    } }, icon('switch'), T('Поменять роли'));
     const grid = el('div', { class: 'grid g-tun' });
     const alerts = el('div');
-    add(main, [head(T('Туннели'), autoBtn,
+    add(main, [head(T('Туннели'), autoBtn, swapBtn,
       el('button', { class: 'btn', onclick: () => vlessDialog(load) }, icon('server'), 'VLESS'),
       el('button', { class: 'btn', onclick: () => importDialog(load) }, icon('upload'), T('Импорт')),
       el('button', { class: 'btn primary', onclick: () => importDialog(load, 'new') }, icon('plus'), T('Добавить'))), alerts, el('div', { class: 'spacer' }), grid]);
@@ -82,6 +94,7 @@
       S.ov = ov;
       updateChrome(ov);
       autoBtn.classList.toggle('hidden', !ov.forced);
+      swapBtn.classList.toggle('hidden', !ov.can_swap);
       replace(alerts, ov.forced ? el('div', { class: 'alert warn' }, icon('info'), el('div', null, T('Канал выбран вручную: '), el('b', null, ov.forced), T('. Сторож не переключит его, пока он работает. Чтобы вернуть автоматику — «Автовыбор канала».'))) : null);
       const names = ov.tunnels.map((t) => t.name);
       for (const k of Object.keys(cards)) if (!names.includes(k)) { cards[k].remove(); delete cards[k]; }

@@ -226,6 +226,7 @@ ROUTES = {
     ("GET", "/api/events"): api_events,
     ("POST", "/api/tunnel/switch"): api_tunnel_switch,
     ("POST", "/api/tunnel/auto"): api_tunnel_auto,
+    ("POST", "/api/tunnel/swap"): api_tunnel_swap,
     ("POST", "/api/tunnel/test"): api_tunnel_test,
     ("POST", "/api/tunnel/restart"): api_tunnel_restart,
     ("POST", "/api/tunnel/label"): api_tunnel_label,

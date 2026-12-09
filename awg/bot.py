@@ -307,6 +307,8 @@ def scr_tun(chat):
         lines.append("%s <b>%s</b>%s — %s, handshake %s" % (mark, esc(t["name"]), " (%s)" % esc(t["label"]) if t["label"] else "",
                      {"main": "основной", "backup": "запасной", "extra": "доп."}[t["role"]], fa(t["handshake"])))
         rows.append([("%s %s" % (mark, t["label"] or t["name"]), "t:" + t["name"])])
+    if role(chat) == "admin" and ov.get("can_swap"):
+        rows.append([("🔁 Поменять MAIN ↔ BACKUP", "swapq")])
     if ov["forced"]:
         lines.append("\n✋ Выбран вручную: <b>%s</b>" % esc(ov["forced"]))
         if role(chat) == "admin":
@@ -496,7 +498,7 @@ def scr_svc(chat):
 
 
 HELP = ("<b>❓ Команды</b>\n/menu — меню кнопками\n/status — состояние\n/tunnels — каналы\n/router — роутер\n/events — события\n"
-        "/clients — клиенты в туннеле\n/week — отчёт за неделю (/week 30 — за 30 дней)\n/routes — дополнительные маршруты\n/domain сайт — проверить сайт\n/switch имя — сделать канал активным\n/auto — вернуть автовыбор\n"
+        "/clients — клиенты в туннеле\n/week — отчёт за неделю (/week 30 — за 30 дней)\n/routes — дополнительные маршруты\n/domain сайт — проверить сайт\n/switch имя — сделать канал активным\n/auto — вернуть автовыбор\n/swap — поменять роли MAIN ↔ BACKUP\n"
         "/route ID канал|auto — канал маршрута\n/report — отчёт файлом\n/id — chat id\n\nДобавить людей: веб-панель → Настройки → Telegram (администраторы и «только просмотр»).")
 
 SCREENS = {"main": scr_main, "tun": scr_tun, "ev": scr_ev, "stats": scr_stats, "chk": scr_chk, "sys": scr_sys, "cl": scr_cl,
@@ -588,6 +590,11 @@ def do_switch(chat, name):
         return "⚠️ " + esc(ex)
 
 
+def swap_prompt():
+    return ("Поменять роли MAIN ↔ BACKUP? Новый MAIN станет приоритетным после перезагрузки.",
+            [[("✅ Поменять роли", "swap"), ("✖️ Отмена", "m:tun")]])
+
+
 def screen(chat, key):
     if key in ADMIN_ONLY and role(chat) != "admin":
         return "⛔ Только для администраторов", [[("⬅️ Назад", "m:main")]]
@@ -634,6 +641,12 @@ def on_callback(q):
     elif k == "sw":
         edit(chat, mid, "⏳ Переключаю на %s…" % esc(arg))
         edit(chat, mid, do_switch(chat, arg), [[("🔀 Каналы", "m:tun"), ("🏠 Меню", "m:main")]])
+    elif k == "swapq":
+        edit(chat, mid, *swap_prompt())
+    elif k == "swap":
+        edit(chat, mid, "⏳ Проверяю новый MAIN…")
+        result = P.api_tunnel_swap(Act(chat), {})
+        edit(chat, mid, ("✅ " if result["ok"] else "⚠️ ") + esc(result["msg"]), [[("🔀 Каналы", "m:tun")]])
     elif k == "auto":
         r2 = P.api_tunnel_auto(Act(chat), {})
         edit(chat, mid, "🤖 " + esc(r2["msg"]), [[("🔀 Каналы", "m:tun"), ("🏠 Меню", "m:main")]])
@@ -745,13 +758,12 @@ def on_message(m):
         run_job(chat, "self")
     elif cmd == "/ip":
         run_job(chat, "ip")
-    elif not admin and cmd in ("/switch", "/auto", "/restart", "/report", "/route"):
+    elif not admin and cmd in ("/switch", "/auto", "/swap", "/restart", "/report", "/route"):
         send(chat, "⛔ Это действие доступно только администраторам")
     elif cmd == "/switch":
         names = P.tunnels()
-        e = P.env()
-        name = {"main": e.get("MAIN") or "awgmain", "backup": e.get("BACKUP", "")}.get(arg, arg)
-        if name not in names:
+        name = arg
+        if name not in names and name not in ("main", "backup"):
             send(chat, "Укажите канал: /switch main | backup | имя (%s)" % ", ".join(names))
         else:
             send(chat, do_switch(chat, name), [[("🔀 Каналы", "m:tun")]])
@@ -763,6 +775,8 @@ def on_message(m):
             send(chat, "Формат: /route ID канал|auto. Маршруты: %s" % (", ".join("%s (%s)" % (x["id"], " ".join(x["tunnels"])) for x in routes_list()) or "нет"))
         else:
             send(chat, do_route_switch(chat, rid, t), [[("⬅️ " + rid, "r:" + rid)]])
+    elif cmd == "/swap":
+        send(chat, *swap_prompt())
     elif cmd == "/auto":
         send(chat, "🤖 " + esc(P.api_tunnel_auto(Act(chat), {})["msg"]))
     elif cmd == "/restart":

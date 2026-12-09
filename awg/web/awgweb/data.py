@@ -325,17 +325,21 @@ def stats_from_events(days=7, route=None):
         main = (parse_env_text(read_file(os.path.join(DD, "route.d", route + ".env"))).get("TUNNELS", "").split() or [""])[0]
     else:
         ev = [e for e in events(3000) if not e["text"].startswith("маршрут ")]
-        main = env().get("MAIN", "awgmain")
+        main = tunnel_roles()[0]
     frm = now() - days * 86400
     cnt = collections.Counter(e["type"] for e in ev if e["t"] >= frm)
     off, on, st = 0, False, 0
     for e in ev:
         # «auto» канал не меняет (сторож остаётся на запасном до возврата); ручной выбор основного — это возврат
+        if e["type"] in ("role-swap", "start") and not route:
+            m = re.search(r"^(?:MAIN: |основной )(awg[a-z0-9]{1,10})[ ,]", e["text"])
+            if m:
+                main = m.group(1)
         to_main = e["type"] == "force" and e["text"].split()[-1:] == [main]
         if e["type"] in ("switch", "degrade", "force") and not to_main:
             if not on:
                 on, st = True, e["t"]
-        elif e["type"] in ("return", "start") or to_main:
+        elif e["type"] in ("return", "start", "role-swap") or to_main:
             if on:
                 off += max(0, e["t"] - max(st, frm)) if e["t"] > frm else 0
                 on = False
@@ -359,7 +363,8 @@ def tunnel_info(t, e, st, active, hsm=None):
         except ValueError:
             xinfo = {}
         ep = "%s:%s" % (xinfo.get("host", ""), xinfo.get("port", "")) if xinfo.get("host") else ""
-    role = "main" if t == (e.get("MAIN") or "awgmain") else ("backup" if t == e.get("BACKUP") else "extra")
+    main, backup = tunnel_roles(e)
+    role = "main" if t == main else ("backup" if t == backup else "extra")
     up = link_exists(t)
     if not up:
         status = "down"
@@ -391,6 +396,8 @@ def overview():
     active = m.group(1) if m else ""
     hsm = hs_all()
     tl = [tunnel_info(t, e, st, active, hsm) for t in tunnels(e)]
+    main, backup = tunnel_roles(e)
+    can_swap = bool(backup and main != backup and e.get("BACKUP") not in e.get("ROUTE_ONLY", "").split())
     sv = svc_states(SERVICES)
     fo = sv["awg-failover"]
     services = {u: {"installed": svc_installed(u) or u == "awg-failover", "active": sv[u], "info": SERVICE_INFO[u]}
@@ -437,7 +444,7 @@ def overview():
     return {
         "host": socket.gethostname(), "version": read_file(os.path.join(DD, "VERSION")).strip() or VERSION, "panel": VERSION,
         "time": now(), "uptime": up, "load": load, "mem": mem, "level": level, "alerts": alerts,
-        "active": active, "forced": st.get("FORCED", ""), "tunnels": tl, "services": services,
+        "active": active, "forced": st.get("FORCED", ""), "can_swap": can_swap, "tunnels": tl, "services": services,
         "pbr": {"table": table, "mark": e.get("MARK", ""), "rail": e.get("RAIL_IF", ""), "routes": tb.strip().splitlines(),
                 "killswitch": "blackhole" in tb, "subnets": e.get("EXTRA_SUBNETS", "")},
         "wan": {"if": wan, "ip": if_ipv4(wan) if wan else ""},
@@ -571,8 +578,8 @@ JOBS = Jobs()
 def switch_test_steps():
     """Имитация падения основного канала и проверка, что сторож переключился (затем флаг снимается)."""
     e = env()
-    main = e.get("MAIN") or "awgmain"
-    if not e.get("BACKUP") and not e.get("TUNNELS_EXTRA"):
+    main, backup = tunnel_roles(e)
+    if not backup and not e.get("TUNNELS_EXTRA"):
         yield "Запасного канала нет: переключаться некуда.\n"
         return
     open(SIM_F, "w").close()

@@ -2,6 +2,7 @@
 # awgctl: управление и просмотр AmneziaWG-failover.
 #   awgctl status             активный канал, handshake, потери/RTT каждого туннеля
 #   awgctl switch <имя|main|backup>   принудительно перейти на туннель (пока он жив)
+#   awgctl swap               поменять роли MAIN ↔ BACKUP и включить автовыбор
 #   awgctl auto               вернуть автоматический выбор
 #   awgctl events [N]         последние N событий (по умолчанию 20)
 #   awgctl stats [дней]       статистика по событиям за период (по умолчанию 7)
@@ -22,8 +23,8 @@
 #   awgctl lists [status|update|load]    списки заблокированного и GeoIP для устройств под PBR (lists.sh, #38)
 DD=${DD:-/data/awg}
 AWG=$DD/awg
-FORCEF=${FORCEF:-/run/awg-force}
-STATEF=${STATEF:-/run/awg-state}
+FORCEF=${FORCEF:-${AWG_RUN:-/run}/awg-force}
+STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}
 EVF=$DD/events.log
 [ -r "$DD/awg.env" ] && . "$DD/awg.env"
 MAIN=${MAIN:-awgmain}; BACKUP=${BACKUP:-}; TABLE=${TABLE:-0}
@@ -32,14 +33,19 @@ TUNS="$MAIN${BACKUP:+ $BACKUP}${TUNNELS_EXTRA:+ $TUNNELS_EXTRA}"
 hs_age(){ local ts; case " ${XRAY_TUNNELS:-} " in *" $1 "*) ts=$(cat "${AWG_RUN:-/run}/awg-chk-$1" 2>/dev/null); [[ $ts =~ ^[0-9]+$ ]] && echo $(( $(date +%s) - ts )) || echo -1; return;; esac; ts=$($AWG show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 fa(){ local a=$1; if [ "$a" -lt 0 ]; then echo "нет"; elif [ "$a" -lt 120 ]; then echo "${a}с"; elif [ "$a" -lt 7200 ]; then echo "$((a/60))м"; else echo "$((a/3600))ч"; fi; }
 fd(){ local s=$1; if [ "$s" -ge 86400 ]; then printf '%dд %02dч' $((s/86400)) $((s%86400/3600)); elif [ "$s" -ge 3600 ]; then printf '%dч %02dм' $((s/3600)) $((s%3600/60)); else printf '%dм %02dс' $((s/60)) $((s%60)); fi; }
-resolve_name(){ case "$1" in main|основной) echo "$MAIN";; backup|запасной) echo "$BACKUP";; *) echo "$1";; esac; }
 active_from_table(){ ip route show table "$TABLE" 2>/dev/null | awk '$1=="default"{for(i=1;i<=NF;i++) if($i=="dev" && $(i+1) ~ /^awg/){print $(i+1); exit}}'; }
 
 cmd_status(){
-  local a t forced upd
+  local a t forced upd persisted
   # shellcheck source=/dev/null
   [ -r "$STATEF" ] && . "$STATEF"
   a=${ACTIVE:-$(active_from_table)}; forced=${FORCED:-}
+  if { read -r persisted < "$DD/awg-roles"; } 2>/dev/null && [ -n "$BACKUP" ] &&
+     [ "$persisted" = "$BACKUP $MAIN" ] && [[ " ${ROUTE_ONLY:-} " != *" $BACKUP "* ]]; then
+    printf 'MAIN: %s · BACKUP: %s\n' "$BACKUP" "$MAIN"
+  else
+    printf 'MAIN: %s · BACKUP: %s\n' "$MAIN" "${BACKUP:--}"
+  fi
   echo "Активный канал : ${a:-нет (трафик PBR блокируется)}${forced:+ (выбран вручную)}"
   if [ -n "$UPDATED" ]; then upd=$(( $(date +%s) - UPDATED )); [ $upd -gt 30 ] && echo "ВНИМАНИЕ        : состояние сторожа не обновлялось ${upd} с (awg-failover работает?)"; fi
   printf '%-12s %-10s %-9s %-8s\n' Туннель handshake потери RTT
@@ -51,24 +57,48 @@ cmd_status(){
   echo "Сторож         : $(systemctl is-active awg-failover 2>/dev/null)"
 }
 
-cmd_switch(){
-  local n; n=$(resolve_name "$1")
-  [ -n "$n" ] || { echo "укажите туннель: $TUNS"; return 1; }
-  case " $TUNS " in *" $n "*) ;; *) echo "нет туннеля «$n». Есть: $TUNS"; return 1;; esac
-  echo "$n" > "$FORCEF"
-  # круг сторожа с проверками качества бывает дольше 10 с: ждём до 30 с, отказ сторожа видно по удалённому FORCEF
-  local i
-  for i in $(seq 1 30); do
-    sleep 1
-    # shellcheck source=/dev/null
-    [ -r "$STATEF" ] && . "$STATEF"
-    [ "$ACTIVE" = "$n" ] && { echo "переключено: активен $n (вручную). Вернуть автомат: awgctl auto"; return 0; }
-    [ -s "$FORCEF" ] || { echo "отклонено: канал $n не отвечает (см. $DD/failover.log)"; return 1; }
+tunnel_operation(){
+  local operation=$1 target=${2:-} request=$FORCEF.operation
+  local token deadline response code message tmp
+  if [ "$operation" = switch ] && [[ ! $target =~ ^(awg[a-z0-9]{1,10}|main|backup|основной|запасной)$ ]]; then
+    echo "укажите туннель: main | backup | $TUNS"
+    return 2
+  fi
+  umask 077
+  exec 9>"$request.lock" || return 1
+  flock -n 9 || { echo "другая операция переключения уже выполняется"; return 1; }
+  exec 6>"$request.gate" || return 1
+  flock -n 6 || { echo "сторож уже выполняет переключение"; return 1; }
+  printf -v deadline '%(%s)T' -1
+  if [ -f "$request" ]; then
+    read -r token response < "$request"
+    if [[ $response =~ ^[0-9]+$ ]] && [ "$response" -ge "$deadline" ]; then
+      echo "другая операция переключения уже выполняется"
+      return 1
+    fi
+  fi
+  deadline=$((deadline + 45))
+  tmp=$(mktemp "$request.XXXXXX") || return 1
+  token=${tmp##*.}
+  if ! printf '%s %s %s %s\n' "$token" "$deadline" "$operation" "$target" > "$tmp" ||
+     ! mv -fT -- "$tmp" "$request"; then
+    rm -f -- "$tmp"
+    echo "не удалось передать запрос сторожу"
+    return 1
+  fi
+  exec 6>&-
+  while :; do
+    if { read -r response code message < "$request.result"; } 2>/dev/null && [ "$response" = "$token" ]; then
+      echo "$message"
+      return "$code"
+    fi
+    printf -v response '%(%s)T' -1
+    [ "$response" -gt "$((deadline + 5))" ] && break
+    sleep 0.25
   done
-  echo "не переключилось за 30 с: сторож не запущен или занят (см. $DD/failover.log)"; return 1
+  echo "сторож не подтвердил операцию (см. $DD/failover.log)"
+  return 1
 }
-# shellcheck source=/dev/null
-cmd_auto(){ rm -f "$FORCEF"; sleep 7; [ -r "$STATEF" ] && . "$STATEF"; echo "автоматический режим. Сейчас активен: ${ACTIVE:-?}. Возврат на приоритетный канал — после RECOVER_SEC=${RECOVER_SEC:-600} с стабильной работы."; }
 
 # ping через интерфейс: ICMP, TCP (время подключения, как у сторожа при проверке качества) или auto —
 # ICMP, а если ни одного ответа (его часто режут провайдер или сервер туннеля) — TCP. Код: 0 — ответы были.
@@ -134,10 +164,15 @@ cmd_stats(){
   awk -F'|' -v from="$from" -v now="$now" -v days="$days" -v main="$MAIN" '
     function fmt(s){ if(s>=86400) return sprintf("%dд %02dч", s/86400, (s%86400)/3600); if(s>=3600) return sprintf("%dч %02dм", s/3600, (s%3600)/60); return sprintf("%dм %02dс", s/60, s%60) }
     function ov(a,b){ if(b<=from) return 0; return b-(a<from?from:a) }
+    $3 ~ /^маршрут / { next }
     { if($1>=from) c[$2]++
+      if($2=="role-swap" || $2=="start"){
+        split($3, names, " ")
+        if(names[2] ~ /^awg[a-z0-9]+,?$/) { main=names[2]; sub(/,$/, "", main) }
+      }
       tomain=($2=="force" && $3 ~ (" " main "$"))   # auto канал не меняет; ручной выбор основного — возврат
       if(($2=="switch"||$2=="degrade"||$2=="force") && !tomain){ if(!on){ on=1; st=$1 } }
-      else if($2=="return"||$2=="start"||tomain){ if(on){ off+=ov(st,$1); on=0 } } }
+      else if($2=="return"||$2=="start"||$2=="role-swap"||tomain){ if(on){ off+=ov(st,$1); on=0 } } }
     END{
       if(on) off+=ov(st,now)
       printf "Период                      : %d дн.\n", days
@@ -159,8 +194,7 @@ cmd_ip(){
 
 case "${1:-status}" in
   status)  cmd_status;;
-  switch)  cmd_switch "$2";;
-  auto)    cmd_auto;;
+  switch|auto|swap) tunnel_operation "$@";;
   events)  cmd_events "$2";;
   stats)   cmd_stats "$2";;
   ip)      cmd_ip;;
@@ -183,6 +217,6 @@ case "${1:-status}" in
                   echo "https://${b:-IP_РОУТЕРА}:${p:-4443}/  (служба awg-web: $(systemctl is-active awg-web 2>/dev/null))";;
              *) exec python3 "$DD/web/panel.py" "$@";;
            esac;;
-  help|-h|--help) sed -n '2,21p' "$0";;
+  help|-h|--help) sed -n '2,22p' "$0";;
   *) echo "неизвестная команда: $1 (awgctl help)"; exit 1;;
 esac

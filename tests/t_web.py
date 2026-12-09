@@ -223,6 +223,27 @@ def main():
 
         s, j = a.post("/api/tunnel/auto", {}, headers={"X-CSRF": "bad"})
         check("POST без верного CSRF → 403", s == 403, j)
+        s, j = a.post("/api/tunnel/swap", {}, headers={"X-CSRF": "bad"})
+        check("смена ролей требует CSRF", s == 403, j)
+        ctl = os.path.join(dd, "awgctl.sh")
+        original = open(ctl, "rb").read() if os.path.exists(ctl) else None
+        try:
+            with open(ctl, "w") as f:
+                f.write('#!/bin/sh\n[ "$1" = swap ] || exit 1\nprintf "awgbackup awgmain\\n" > "$DD/awg-roles"\necho swapped\n')
+            os.chmod(ctl, 0o755)
+            s, j = a.post("/api/tunnel/swap", {})
+            check("смена ролей вызывает awgctl swap", s == 200 and j["ok"] and j["msg"] == "swapped", j)
+            s, j = a.get("/api/overview")
+            check("обзор показывает новый порядок и роли", [(t["name"], t["role"]) for t in j["tunnels"][:2]]
+                  == [("awgbackup", "main"), ("awgmain", "backup")], j["tunnels"][:2])
+        finally:
+            os.remove(os.path.join(dd, "awg-roles"))
+            a.post("/api/tunnel/swap", {}, headers={"X-CSRF": "bad"})  # сброс кэша обзора
+            if original is None:
+                os.remove(ctl)
+            else:
+                with open(ctl, "wb") as f:
+                    f.write(original)
         s, j = a.post("/api/tunnel/auto", {}, headers={"Origin": "http://evil.example"})
         check("POST с чужим Origin → 403", s == 403, j)
 
@@ -1004,6 +1025,9 @@ def main():
         check("токен read: чтение работает", s == 200 and "tunnels" in j, s)
         s, j = r_.req("POST", "/api/tunnel/auto", {}, headers=bh(rtok))
         check("токен read: изменения запрещены", s == 403, j)
+        for token in (rtok, atok):
+            s, j = r_.req("POST", "/api/tunnel/swap", {}, headers=bh(token))
+            check("смена ролей требует сессию панели", s == 403, j)
         s, j = r_.req("POST", "/api/tunnel/label", {"name": "awgmain", "label": ""}, headers=bh(atok))
         check("токен admin: управление без CSRF", s == 200, j)
         for path, m in (("/api/tokens", "GET"), ("/api/users", "GET"), ("/api/sessions", "GET"), ("/api/web", "GET"), ("/api/ha", "GET"), ("/api/backup/auto", "GET"), ("/api/hooks", "GET"), ("/api/vps", "GET"), ("/api/xui", "GET")):

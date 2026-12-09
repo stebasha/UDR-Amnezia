@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import zlib
 
-VERSION = "1.10.10"
+VERSION = "1.11.0"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -249,11 +249,18 @@ def fmt_env(k, v):
     return "%s=%s" % (k, v)
 
 
+def tunnel_roles(e=None):
+    e = e or env()
+    main, backup = e.get("MAIN") or "awgmain", e.get("BACKUP", "")
+    if (backup and main != backup and backup not in e.get("ROUTE_ONLY", "").split()
+            and read_file(os.path.join(DD, "awg-roles")).strip() == "%s %s" % (backup, main)):
+        return backup, main
+    return main, backup
+
+
 def tunnels(e=None):
     e = e or env()
-    t = [e.get("MAIN") or "awgmain"]
-    if e.get("BACKUP"):
-        t.append(e["BACKUP"])
+    t = [name for name in tunnel_roles(e) if name]
     t += [x for x in e.get("TUNNELS_EXTRA", "").split() if x]
     return t
 
@@ -949,7 +956,7 @@ class Tokens:
 
 TOKENS = Tokens(os.path.join(WEBD, "tokens.json"))
 # только для входа по паролю: учётные данные, сеансы, токены, ключи, перезагрузка, настройки самой панели
-TOKEN_DENY = {"/api/tokens", "/api/token/create", "/api/token/revoke", "/api/passwd", "/api/user/delete", "/api/users",
+TOKEN_DENY = {"/api/tunnel/swap", "/api/tokens", "/api/token/create", "/api/token/revoke", "/api/passwd", "/api/user/delete", "/api/users",
               "/api/totp/begin", "/api/totp/enable", "/api/totp/disable", "/api/sessions", "/api/session/revoke",
               "/api/tunnel/export", "/api/system/reboot", "/api/web", "/api/update/run", "/api/update/channel", "/api/settings/import",
               "/api/backup/file", "/api/backup/create", "/api/backup/delete", "/api/backup/verify", "/api/telegram", "/api/ha",

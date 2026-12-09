@@ -41,7 +41,7 @@ if [ "${1:-}" = --route ]; then
   read -r MAIN BACKUP TUNNELS_EXTRA <<< "$TUNNELS"
   [ -n "$MAIN" ] || { echo "ОШИБКА: в маршруте $ROUTE нет туннелей (TUNNELS)"; exit 1; }
   ROUTE_ONLY=""
-  STATEF=${STATEF:-/run/awg-state}-$ROUTE; FORCEF=${FORCEF:-/run/awg-force}-$ROUTE; SIM=${SIM:-/tmp/awg-sim-down}-$ROUTE
+  STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}-$ROUTE; FORCEF=${FORCEF:-${AWG_RUN:-/run}/awg-force}-$ROUTE; SIM=${SIM:-/tmp/awg-sim-down}-$ROUTE
   AWG_NO_FWCHECK=1
 fi
 
@@ -125,8 +125,8 @@ RECHECK_SLOW=${RECHECK_SLOW:-30}          #   раз в столько секу�
 RECHECK_MAX=${RECHECK_MAX:-60}            #   а после 10 минут — раз в столько
 FAIL_MAX=${FAIL_MAX:-3}                   # сбоев подряд до переключения
 SIM=${SIM:-/tmp/awg-sim-down}             # флаг имитации падения основного канала
-FORCEF=${FORCEF:-/run/awg-force}
-STATEF=${STATEF:-/run/awg-state}
+FORCEF=${FORCEF:-${AWG_RUN:-/run}/awg-force}
+STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}
 EVF=$DD/events.log
 LOGF=$DD/failover${ROUTE:+-$ROUTE}.log
 
@@ -134,6 +134,18 @@ LOGF=$DD/failover${ROUTE:+-$ROUTE}.log
 TUNS=("$MAIN")
 for t in $BACKUP ${TUNNELS_EXTRA:-}; do case " ${ROUTE_ONLY:-} " in *" $t "*) continue;; esac; TUNS+=("$t"); done
 N=${#TUNS[@]}
+ROLEF=$DD/awg-roles
+OPF=$FORCEF.operation
+reverse_pair(){
+  local old=$MAIN
+  MAIN=$BACKUP; BACKUP=$old
+  TUNS[0]=$MAIN; TUNS[1]=$BACKUP
+}
+has_pair(){ [ -n "$BACKUP" ] && [ "$MAIN" != "$BACKUP" ] && [ "${TUNS[1]:-}" = "$BACKUP" ]; }
+if [ -z "$ROUTE" ] && has_pair &&
+   { read -r role_pair < "$ROLEF"; } 2>/dev/null && [ "$role_pair" = "$BACKUP $MAIN" ]; then
+  reverse_pair
+fi
 V6=0; [ "$LEAK_V6" = route ] && command -v ip6tables >/dev/null && V6=1
 RT=${ROUTE:+маршрут $ROUTE: }   # приставка к событиям и журналу дополнительного маршрута
 SYSNET=${AWG_SYSNET:-/sys/class/net}
@@ -163,7 +175,7 @@ check(){
   # из туннеля за проход пришло ≥ CHECK_RX_MIN байт (это не keepalive: тот ~100 байт) — сервер отвечает, канал жив;
   # без такого трафика или раз в CHECK_MAX_AGE — настоящая проверка HTTPS. Падение канала обрывает трафик —
   # и следующий же проход идёт к HTTPS, так что переключение не запаздывает.
-  if [ "${CHECK_RX_MIN:-0}" -gt 0 ]; then
+  if [ "${2:-}" != fresh ] && [ "${CHECK_RX_MIN:-0}" -gt 0 ]; then
     rx=""; { read -r rx < "$SYSNET/$1/statistics/rx_bytes"; } 2>/dev/null; epoch now
     if [[ $rx =~ ^[0-9]+$ ]] && [ -n "${RXL[$1]:-}" ] && [ $((rx - RXL[$1])) -ge "$CHECK_RX_MIN" ] && [ $((now - ${CHKT[$1]:-0})) -lt "$CHECK_MAX_AGE" ]; then
       RXL[$1]=$rx; return 0
@@ -175,7 +187,7 @@ check(){
   # его каждый сторож перепроверяет сам.
   local okf="$RUNDIR/awg-chk-$1" ts=""
   { read -r ts < "$okf"; } 2>/dev/null; epoch now
-  if [[ $ts =~ ^[0-9]+$ ]] && [ $((now - ts)) -ge 0 ] && [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
+  if [ "${2:-}" != fresh ] && [[ $ts =~ ^[0-9]+$ ]] && [ $((now - ts)) -ge 0 ] && [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
   for t in $TARGETS; do
     c=$(curl -sk -o /dev/null --connect-timeout 3 -m 5 --interface "$1" -w '%{http_code}' "https://$t/" 2>/dev/null)
     [ -n "$c" ] && [ "$c" != 000 ] && { chk_ok "$1"; return 0; }
@@ -337,20 +349,21 @@ up_once(){
   else "$DD/up.sh" "$1" >/dev/null 2>&1; fi
 }
 
-route_ok(){  # таблица PBR уже такая, как нужно: маршрут в $1 (метрика METRIC), blackhole, и никаких других туннелей
-  local cur j l ok_a=0 ok_b=0
-  cur=$(ip -4 route show table "$TABLE" 2>/dev/null) || return 1
+route_ok(){  # таблица PBR уже такая, как нужно: маршрут в $1 (если указан), защитный маршрут и никаких других туннелей
+  local cur j l ok_a=0 ok_b=0 family=${2:--4} guard=${3:-blackhole}
+  [ -n "$1" ] || ok_a=1
+  cur=$(ip "$family" route show table "$TABLE" 2>/dev/null) || return 1
   while IFS= read -r l; do
     case "$l" in
       "default dev $1 "*"metric $METRIC"|"default dev $1 "*"metric $METRIC "*) ok_a=1;;   # не «metric 50» при METRIC=5
-      "blackhole default"*"metric 200"*) ok_b=1;;
+      "$guard default"*"metric 200"*) ok_b=1;;
       "default dev "*) for j in "${TUNS[@]}"; do [[ $l == "default dev $j "* ]] && return 1; done;;
     esac
   done <<< "$cur"
   [ $ok_a = 1 ] && [ $ok_b = 1 ]
 }
 set_active(){
-  local a=${TUNS[$1]} j
+  local a=${TUNS[$1]} j rc=0
   # интерфейса ещё нет (старт до up.sh): маршрут не ставим, остаётся blackhole; цикл поставит его, когда туннель поднимется
   # в обычном проходе таблица уже верная — одно чтение вместо трёх изменений
   if ! { link_up "$a" && route_ok "$a"; }; then
@@ -359,12 +372,13 @@ set_active(){
     ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null
   fi
   if [ "$V6" = 1 ]; then
-    if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null
+    if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null || rc=1
     else ip -6 route del default metric $METRIC table "$TABLE" 2>/dev/null; fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] && ip -6 route del default dev "$j" table "$TABLE" 2>/dev/null; done
     # у активного туннеля нет IPv6: отказ сразу (устройства переходят на IPv4), а не тишина и не WAN
-    ip -6 route replace unreachable default metric 200 table "$TABLE" 2>/dev/null
+    ip -6 route replace unreachable default metric 200 table "$TABLE" 2>/dev/null || rc=1
   fi
+  return "$rc"
 }
 
 cleanup(){  # cleanup [all] — убрать маршруты туннелей; blackhole остаётся (kill switch на время перезапуска), all — и его
@@ -451,6 +465,121 @@ switch_to(){  # switch_to индекс тип сообщение
   ev "$2" "$3"
 }
 
+# Файлы операции и ролей читаются как данные. Сторож — единственный исполнитель операций с основной таблицей.
+operation_write(){
+  local path=$1 value=$2 temp
+  temp=$(mktemp "$path.XXXXXX") || return 1
+  if ! printf '%s\n' "$value" > "$temp" || ! mv -fT -- "$temp" "$path"; then
+    rm -f -- "$temp"
+    return 1
+  fi
+}
+
+operation_route_ok(){
+  local target=$1 target6=""
+  route_ok "$target" || return 1
+  if [ "$V6" = 1 ]; then
+    has_v6 "$target" && target6=$target
+    route_ok "$target6" -6 unreachable || return 1
+  fi
+}
+
+restore_route(){
+  if ! set_active "$idx" || { link_up "${TUNS[$idx]}" && ! operation_route_ok "${TUNS[$idx]}"; }; then
+    log "не удалось восстановить маршрут через ${TUNS[$idx]}; сторож повторит попытку"
+  fi
+}
+
+apply_operation(){
+  local operation=$1 target=$2 deadline=$3 new old old_force now
+  old=${TUNS[$idx]}
+  if [ "$operation" = auto ]; then
+    if rm -f -- "$FORCEF"; then
+      forced=""
+      ev auto "возврат к автоматическому выбору"
+      return 0
+    fi
+    return 1
+  fi
+  if [ "$operation" = swap ]; then
+    has_pair || { result="для смены ролей требуется BACKUP в основном маршруте"; return 1; }
+    target=$BACKUP
+  elif [ "$operation" = switch ]; then
+    case "$target" in main|основной) target=$MAIN;; backup|запасной) target=$BACKUP;; esac
+  else
+    return 1
+  fi
+  new=$(index_of "$target") || { result="канал недоступен для основного маршрута"; return 1; }
+  if ! link_up "$target" || ! check "$target" fresh; then
+    result="канал $target не отвечает"
+    return 1
+  fi
+  epoch now
+  if [ "$now" -ge "$deadline" ] || [ -n "$STOP" ]; then
+    result="истекло время операции или сторож останавливается"
+    return 1
+  fi
+  { read -r old_force < "$FORCEF"; } 2>/dev/null
+  if ! ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null ||
+     ! set_active "$new" || ! operation_route_ok "$target"; then
+    restore_route
+    result="не удалось применить маршрут через $target"
+    return 1
+  fi
+  if [ "$operation" = swap ]; then
+    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$BACKUP $MAIN"; then
+      if [ -n "$old_force" ] && ! operation_write "$FORCEF" "$old_force"; then
+        log "не удалось восстановить ручной выбор $old_force"
+      fi
+      restore_route
+      result="не удалось сохранить роли MAIN и BACKUP"
+      return 1
+    fi
+    reverse_pair
+    idx=0; forced=""
+    result="MAIN: $MAIN · BACKUP: $BACKUP. Автовыбор включён."
+    log "Смена ролей: $result"
+    ev role-swap "$result"
+  else
+    if ! operation_write "$FORCEF" "$target"; then
+      restore_route
+      result="не удалось сохранить ручной выбор"
+      return 1
+    fi
+    idx=$new; forced=$target
+    [ "$old" != "$target" ] && log "ПЕРЕКЛЮЧЕНИЕ вручную на $target"
+    result="активен $target (выбран вручную)"
+    ev force "ручное переключение на $target"
+  fi
+  [ "$old" != "$target" ] && ct_flush "$old"
+  fails=0; qbad=0; both_flag=0; epoch last_sw
+  local k
+  for k in "${!TUNS[@]}"; do OKS[$k]=0; QOK[$k]=1; RDEAD[$k]=0; RNEXT[$k]=0; done
+  return 0
+}
+
+handle_operation(){
+  [ -z "$ROUTE" ] && [ -f "$OPF" ] || return 0
+  local token deadline operation target result rc now
+  read -r token deadline operation target < "$OPF" || return 0
+  [[ $token =~ ^[a-zA-Z0-9]{6}$ && $deadline =~ ^[0-9]{1,10}$ ]] || return 0
+  # Забираем запрос до первого изменения: перезапуск не должен выполнить swap дважды.
+  rm -f -- "$OPF" || return 1
+  epoch now
+  result="операция $operation отклонена"; rc=1
+  if [ "$now" -lt "$deadline" ] && apply_operation "$operation" "$target" "$deadline"; then
+    [ "$operation" = auto ] && result="автоматический выбор канала включён"
+    rc=0
+  else
+    ev operation-failed "$operation: $result"
+  fi
+  log "$result"
+  write_state
+  # Ответ публикуется после освобождения замка: следующая команда может стартовать сразу.
+  exec 6>&-
+  operation_write "$OPF.result" "$token $rc $result"
+}
+
 # Пауза — sleep & wait, а не read -t на пустом канале: read -t в bash 5.1 может пропустить свой таймер и ждать вечно
 # (awg-guard так простоял 4,5 дня: служба active, цикл стоит). Цена — один процесс на проход; TERM прерывает wait сразу.
 # сторож дополнительного маршрута сдвинут на полпаузы от основного: иначе (оба стартуют вместе) они читают цепочки
@@ -461,6 +590,14 @@ while true; do
   ensure_tunnels
   prepare
   epoch now
+
+  if [ -z "$ROUTE" ] && [ -f "$OPF" ]; then
+    # В отличие от клиентской блокировки, эта защищает сам запрос после завершения клиента.
+    if { exec 6>"$OPF.gate"; } 2>/dev/null; then
+      flock -n 6 && handle_operation
+      exec 6>&-
+    fi
+  fi
 
   # ---- ручное управление ----
   if [ -s "$FORCEF" ]; then

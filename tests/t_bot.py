@@ -24,6 +24,9 @@ upd = {"ok": True, "result": [
     {"update_id": 5, "message": {"chat": {"id": 999}, "text": "/start"}},
     {"update_id": 6, "callback_query": {"id": "d", "data": "m:svc", "message": {"message_id": 9, "chat": {"id": 333}}}},
     {"update_id": 7, "my_chat_member": {"chat": {"id": 111}}},
+    {"update_id": 8, "message": {"chat": {"id": 111}, "text": "/swap"}},
+    {"update_id": 9, "message": {"chat": {"id": 333}, "text": "/swap"}},
+    {"update_id": 10, "callback_query": {"id": "s", "data": "swap", "message": {"message_id": 9, "chat": {"id": 333}}}},
 ]}
 f = os.path.join(L, "upd.json")
 json.dump(upd, open(f, "w"))
@@ -44,7 +47,10 @@ check("тишина записана", open(os.path.join(dd, "bot.mute")).read()
 c999 = by("999")
 check("чужой чат получает свой id", c999 and "999" in c999[0]["params"]["text"] and "Нет доступа" in c999[0]["params"]["text"], c999)
 check("лишние обновления не ломают бота", "пропускаю обновление типа my_chat_member" in out.stderr.decode(), out.stderr.decode()[-500:])
-check("offset сохранён", open(os.path.join(dd, "bot.offset")).read().strip() == "8")
+check("offset сохранён", open(os.path.join(dd, "bot.offset")).read().strip() == "11")
+check("/swap предлагает подтверждение", any("swap" in btns(c) for c in m), m)
+check("просмотр: /swap и callback отклонены",
+      sum("только администраторам" in c["params"].get("text", "").lower() for c in c333) >= 3, c333)
 check("переключение не выполнено по кнопке просмотра", not os.path.exists(os.path.join(L, "run", "awg-force")))
 # ---------- маршруты (#40)
 os.makedirs(os.path.join(dd, "route.d"), exist_ok=True)
