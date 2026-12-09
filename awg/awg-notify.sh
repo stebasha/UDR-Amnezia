@@ -13,6 +13,7 @@ LASTREP=$DD/notify.lastreport
 [ -r "$DD/awg.env" ] && . "$DD/awg.env"
 [ -r "$DD/telegram.env" ] && . "$DD/telegram.env"
 TABLE=${TABLE:-0}; MAIN=${MAIN:-awgmain}; BACKUP=${BACKUP:-}; TUNS="$MAIN${BACKUP:+ $BACKUP}${TUNNELS_EXTRA:+ $TUNNELS_EXTRA}"
+CONFIG_MAIN=$MAIN; CONFIG_BACKUP=$BACKUP
 REPORT_TIME=${REPORT_TIME:-0900}   # время суточного отчёта ЧЧММ по часам роутера (можно задать в telegram.env)
 H=$(hostname)
 
@@ -22,8 +23,24 @@ trunc(){ cut -c1-"$1" | iconv -c -f UTF-8 -t UTF-8; }   # обрезка без 
 send() { "$DD/notify.sh" --html "$1" >/dev/null 2>&1; }
 hum()  { awk -v b="$1" 'BEGIN{split("B KB MB GB TB",u," "); i=1; while(b>=1024&&i<5){b/=1024;i++}; f=(i==1?"%d %s":"%.1f %s"); printf f, b, u[i]}'; }
 cnt()  { cat "/sys/class/net/$1/statistics/$2_bytes" 2>/dev/null || echo 0; }
+load_roles() {
+  local pair
+  MAIN=$CONFIG_MAIN; BACKUP=$CONFIG_BACKUP
+  if [ -n "$BACKUP" ] && [ "$MAIN" != "$BACKUP" ] && [[ " ${ROUTE_ONLY:-} " != *" $BACKUP "* ]] &&
+     { read -r pair < "$DD/awg-roles"; } 2>/dev/null && [ "$pair" = "$BACKUP $MAIN" ]; then
+    MAIN=$CONFIG_BACKUP; BACKUP=$CONFIG_MAIN
+  fi
+}
 hs_age() {
   local ts
+  if [[ " ${XRAY_TUNNELS:-} " = *" $1 "* ]]; then
+    if { read -r ts < "${AWG_RUN:-/run}/awg-chk-$1"; } 2>/dev/null && [[ $ts =~ ^[0-9]{1,10}$ ]]; then
+      echo $(( $(date +%s) - 10#$ts ))
+    else
+      echo -1
+    fi
+    return
+  fi
   ts=$($AWG show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')
   if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi
 }
@@ -72,7 +89,7 @@ evcount() { awk -F'|' -v w=$(( $(date +%s) - 86400 )) -v t="$1" '$2==t && $1>=w 
 backup_secs() {
   awk -F'|' -v now="$(date +%s)" 'BEGIN{w=now-86400; s=0; on=0; st=0}
     $2=="switch" { if(!on){on=1; st=($1<w?w:$1)} }
-    $2=="return" { if(on){on=0; e=$1; if(e>st) s+=e-st} }
+    ($2=="return" || $2=="role-swap") { if(on){on=0; e=$1; if(e>st) s+=e-st} }
     END{ if(on) s+=now-st; print s+0 }' "$EV" 2>/dev/null || echo 0
 }
 delta() {
@@ -88,6 +105,7 @@ save_base() { local i; for i in $TUNS; do echo "$i $(cnt "$i" rx) $(cnt "$i" tx)
 # ---------- суточный отчёт ----------
 report() {
   local a m b ip up body journal evs t i
+  load_roles
   a=$(active); m=$(hs_age "$MAIN"); b=-1; [ -n "$BACKUP" ] && b=$(hs_age "$BACKUP"); ip=$(extip "$a")
   up=$(awk '{s=int($1); printf "%dд %dч %dм", s/86400, s%86400/3600, s%3600/60}' /proc/uptime)
   evs=$(grep -E 'ПЕРЕКЛЮЧЕНИЕ|ВОЗВРАТ|ВОССТАНОВЛЕН|не отвечает' "$LOGF" 2>/dev/null | tail -5 | trunc 110)
@@ -135,6 +153,10 @@ on_line() {
   # основного канала не идёт
   if [[ $l =~ ^[0-9-]+\ [0-9:]+\ маршрут\ ([a-z][a-z0-9]{0,11}):\  ]]; then rt=${BASH_REMATCH[1]}; evf=/dev/null; fi
   case "$l" in
+    *"Смена ролей: MAIN:"*)
+      echo "$now|role-swap" >> "$evf"
+      title="🔁 Роли MAIN и BACKUP изменены"
+      extra="${l#*Смена ролей: }" ;;
     *ДЕГРАДАЦИЯ*)
       echo "$now|switch" >> "$evf"
       title="📉 Канал деградировал, переключение на ${l##* }"
@@ -191,6 +213,7 @@ chk() {   # $1=имя $2=1 если плохо $3=тревога $4=восста
 monitor() {
   local a bad
   while sleep 60; do
+    load_roles
     if [ -n "$BACKUP" ]; then
       a=$(hs_age "$BACKUP"); bad=0; { [ "$a" -lt 0 ] || [ "$a" -gt 300 ]; } && bad=1
       chk backup "$bad" "⚠️ Запасной канал потерян: при падении основного переключаться некуда" "✅ Запасной канал восстановлен"

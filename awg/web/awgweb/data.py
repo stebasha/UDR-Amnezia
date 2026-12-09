@@ -397,7 +397,7 @@ def overview():
     hsm = hs_all()
     tl = [tunnel_info(t, e, st, active, hsm) for t in tunnels(e)]
     main, backup = tunnel_roles(e)
-    can_swap = bool(backup and main != backup and backup not in e.get("ROUTE_ONLY", "").split())
+    can_swap = bool(backup and main != backup and e.get("BACKUP") not in e.get("ROUTE_ONLY", "").split())
     sv = svc_states(SERVICES)
     fo = sv["awg-failover"]
     services = {u: {"installed": svc_installed(u) or u == "awg-failover", "active": sv[u], "info": SERVICE_INFO[u]}

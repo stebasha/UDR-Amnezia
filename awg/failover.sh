@@ -538,6 +538,7 @@ apply_operation(){
     reverse_pair
     idx=0; forced=""
     result="MAIN: $MAIN · BACKUP: $BACKUP. Автовыбор включён."
+    log "Смена ролей: $result"
     ev role-swap "$result"
   else
     if ! operation_write "$FORCEF" "$target"; then
@@ -546,6 +547,7 @@ apply_operation(){
       return 1
     fi
     idx=$new; forced=$target
+    [ "$old" != "$target" ] && log "ПЕРЕКЛЮЧЕНИЕ вручную на $target"
     result="активен $target (выбран вручную)"
     ev force "ручное переключение на $target"
   fi

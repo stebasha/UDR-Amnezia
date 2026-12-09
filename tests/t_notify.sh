@@ -73,7 +73,9 @@ NOTIFY_BOOT_WAIT=0 NOTIFY_SETTLE=0 timeout 8 bash "$DD/awg-notify.sh" daemon >/d
 sleep 2
 echo "2026-10-14 13:00:11 ПЕРЕКЛЮЧЕНИЕ на запасной канал awgbackup" >> "$DD/failover.log"
 echo "2026-10-14 13:00:12 маршрут r2: ПЕРЕКЛЮЧЕНИЕ на запасной канал awgmain" >> "$DD/failover-r2.log"
+echo "2026-10-14 13:00:13 Смена ролей: MAIN: awgbackup · BACKUP: awgmain. Автовыбор включён." >> "$DD/failover.log"
 sleep 3
+ck "awg-notify: смена ролей уведомляет о новом MAIN" 'grep -q "^<b>🔁 Роли MAIN и BACKUP изменены</b>" "$STUB/sent.log" && grep -q "|role-swap" "$DD/notify.events"'
 ck "awg-notify: переключение основного — как раньше" 'grep -q "^<b>⚠️ Переключение на запасной канал awgbackup</b>" "$STUB/sent.log"'
 ck "awg-notify: переключение маршрута r2 — с названием маршрута" 'grep -q "^<b>🔀 Маршрут r2 — ⚠️ Переключение на запасной канал awgmain</b>" "$STUB/sent.log"'
 ck "awg-notify: в суточную статистику идёт только основной маршрут" '[ "$(grep -c "|switch" "$DD/notify.events")" = 1 ]'
