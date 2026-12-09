@@ -17,8 +17,9 @@ echo '-A AWG_DIRECT_POST -m set --match-set AWG_DIRECT dst -j MARK'
 STUB
 cat > "$T/ipset" <<'STUB'
 #!/bin/bash
+if [ "$1 $2" = "save AWG_KEEP" ]; then echo 'add AWG_KEEP AWG_DOM'; exit 0; fi
 case "$2 $3" in
-  'AWG_GEO 192.0.2.1'|'AWG_GEO 192.0.2.2'|'AWG_KEEP 192.0.2.2'|'AWG_DIRECT 192.0.2.4') exit 0;;
+  'AWG_GEO 192.0.2.1'|'AWG_GEO 192.0.2.2'|'AWG_DOM 192.0.2.2'|'AWG_DIRECT 192.0.2.4') exit 0;;
 esac
 exit 1
 STUB

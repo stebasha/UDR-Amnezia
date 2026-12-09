@@ -30,6 +30,13 @@ echo
 loc=$(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | sort -u)
 rules=$(iptables -w 2 -t mangle -S AWG_DIRECT_POST 2>/dev/null)
 in_set(){ ipset test "$1" "$2" >/dev/null 2>&1; }
+# AWG_KEEP — list:set. В userspace ipset test для него проверяет имя набора, а не адрес.
+keep_sets=$(ipset save AWG_KEEP 2>/dev/null | awk '$1=="add" && $2=="AWG_KEEP" {print $3}')
+in_keep(){
+  local set
+  for set in $keep_sets; do in_set "$set" "$1" && return 0; done
+  return 1
+}
 in_direct_subnet(){
   awk -v ip="$1" '
     function number(ip, a) {split(ip,a,"."); return ((a[1]*256+a[2])*256+a[3])*256+a[4]}
@@ -45,7 +52,7 @@ path_for_pbr(){
     mark=0; why="подсеть напрямую"
   elif [[ $rules == *"--match-set AWG_DIRECT dst"* ]] && in_set AWG_DIRECT "$a"; then
     mark=0; why="домен напрямую"
-  elif in_set AWG_KEEP "$a"; then
+  elif in_keep "$a"; then
     why="явный маршрут через туннель"
   elif [[ $rules == *"--match-set AWG_GEO dst"* ]] && in_set AWG_GEO "$a"; then
     mark=0; why="страна из GeoIP-исключений"
@@ -56,7 +63,12 @@ path_for_pbr(){
   case "$iface" in
     awg*) c_ok "$a → через туннель $iface ($why)";;
     "") c_warn "$a → маршрут недоступен ($why)";;
-    "$wan") c_info "$a → напрямую через $iface ($why)";;
+    "$wan")
+      if [ "$mark" = 0 ]; then
+        c_info "$a → напрямую через $iface ($why)"
+      else
+        c_warn "$a → ядро выбрало WAN для метки PBR; проверьте правила PBR и Kill Switch"
+      fi;;
     *) c_info "$a → интерфейс $iface ($why)";;
   esac
 }
