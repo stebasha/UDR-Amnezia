@@ -61,6 +61,9 @@ touch "$STUB/wan"
 require 'при возвращении WAN без VPN запускается аварийный режим' await_value WAN_FALLBACK=1
 stop
 require 'после остановки аварийный маршрут удалён' reject grep -q 'metric 190' "$STUB/rt-178"
+printf 'WAN_FALLBACK=1\n' > "$STATEF"
+bash "$SRC/failover.sh" cleanup
+require 'ExecStopPost очищает устаревший признак аварии' test ! -f "$STATEF"
 printf 'FAILOVER_WAN=no\n' >> "$DD/awg.env"
 start
 for ((i=0;i<80;i++)); do grep -q 'все туннели не отвечают' "$T/daemon" && break; sleep 0.1; done

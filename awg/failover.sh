@@ -450,6 +450,7 @@ return_from_wan(){
 cleanup(){  # cleanup [all] — убрать маршруты туннелей; blackhole остаётся (kill switch на время перезапуска), all — и его
   cleanup_tunnels
   remove_wan
+  rm -f -- "$STATEF"
   [ "$1" = all ] && { ip route del blackhole default metric 200 table "$TABLE" 2>/dev/null; v6_off; }
   return 0
 }
@@ -494,9 +495,10 @@ index_of(){ local k; for k in "${!TUNS[@]}"; do [ "${TUNS[$k]}" = "$1" ] && { ec
 # дальше шёл обычный цикл) — systemd ждал 90 с и убивал его
 STOP=""
 trap 'STOP=1' INT TERM
-stop_now(){ cleanup; log "остановка: маршруты туннелей убраны, blackhole оставлен (трафик PBR блокируется)"; ev stop "сторож остановлен"; rm -f "$STATEF"; exit 0; }
+stop_now(){ cleanup; log "остановка: маршруты туннелей убраны, blackhole оставлен (трафик PBR блокируется)"; ev stop "сторож остановлен"; exit 0; }
 
 remove_wan
+rm -f -- "$STATEF"
 # kill switch сразу, ещё до паузы и проверок: пока маршрута в туннель нет, трафик PBR не уйдёт в WAN
 ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null
 # после загрузки роутера даём UniFi 30 с собрать свои правила и таблицы
@@ -673,8 +675,8 @@ while true; do
     # Возвращаемся сразу на первый доступный туннель. Между проверками WAN остаётся доступен.
     recovery=-1
     for k in "${!TUNS[@]}"; do
-      if link_up "${TUNS[$k]}" && check "${TUNS[$k]}" fresh &&
-         set_active "$k" && operation_route_ok "${TUNS[$k]}"; then
+      link_up "${TUNS[$k]}" && check "${TUNS[$k]}" fresh || continue
+      if set_active "$k" && operation_route_ok "${TUNS[$k]}"; then
         recovery=$k
         break
       fi

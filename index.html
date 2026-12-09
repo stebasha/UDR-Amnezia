@@ -1496,6 +1496,7 @@ return_from_wan(){
 cleanup(){  # cleanup [all] — убрать маршруты туннелей; blackhole остаётся (kill switch на время перезапуска), all — и его
   cleanup_tunnels
   remove_wan
+  rm -f -- "$STATEF"
   [ "$1" = all ] &amp;&amp; { ip route del blackhole default metric 200 table "$TABLE" 2&gt;/dev/null; v6_off; }
   return 0
 }
@@ -1540,9 +1541,10 @@ index_of(){ local k; for k in "${!TUNS[@]}"; do [ "${TUNS[$k]}" = "$1" ] &amp;&a
 <span class="c"># дальше шёл обычный цикл) — systemd ждал 90 с и убивал его</span>
 STOP=""
 trap 'STOP=1' INT TERM
-stop_now(){ cleanup; log "остановка: маршруты туннелей убраны, blackhole оставлен (трафик PBR блокируется)"; ev stop "сторож остановлен"; rm -f "$STATEF"; exit 0; }
+stop_now(){ cleanup; log "остановка: маршруты туннелей убраны, blackhole оставлен (трафик PBR блокируется)"; ev stop "сторож остановлен"; exit 0; }
 
 remove_wan
+rm -f -- "$STATEF"
 <span class="c"># kill switch сразу, ещё до паузы и проверок: пока маршрута в туннель нет, трафик PBR не уйдёт в WAN</span>
 ip route replace blackhole default metric 200 table "$TABLE" 2&gt;/dev/null
 <span class="c"># после загрузки роутера даём UniFi 30 с собрать свои правила и таблицы</span>
@@ -1719,8 +1721,8 @@ while true; do
 <span class="c">    # Возвращаемся сразу на первый доступный туннель. Между проверками WAN остаётся доступен.</span>
     recovery=-1
     for k in "${!TUNS[@]}"; do
-      if link_up "${TUNS[$k]}" &amp;&amp; check "${TUNS[$k]}" fresh &amp;&amp;
-         set_active "$k" &amp;&amp; operation_route_ok "${TUNS[$k]}"; then
+      link_up "${TUNS[$k]}" &amp;&amp; check "${TUNS[$k]}" fresh || continue
+      if set_active "$k" &amp;&amp; operation_route_ok "${TUNS[$k]}"; then
         recovery=$k
         break
       fi
@@ -1850,7 +1852,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 808 строк">Показать целиком · 808 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 810 строк">Показать целиком · 810 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR
