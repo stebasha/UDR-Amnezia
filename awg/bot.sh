@@ -1,7 +1,7 @@
 #!/bin/bash
 # awg-bot: управление из Telegram + дополнительные оповещения + недельный отчёт.
 # Команды (отвечает только в чате TG_CHAT из telegram.env, остальные чаты игнорируются):
-#   /status  /ip  /switch <main|backup|имя>  /auto  /events [N]  /stats [дней]  /selftest  /restart  /help
+#   /status  /ip  /switch <main|backup|имя>  /auto  /swap  /events [N]  /stats [дней]  /selftest  /restart  /help
 # Оповещения (поверх awg-notify, без повторов): отклонённое ручное переключение, мало места на /data, остановка служб awg-*,
 # пропавший интерфейс VPN-сервера, неверное время; раз в неделю (понедельник, после REPORT_TIME) сводка.
 #   bot.sh              демон (systemd)
@@ -80,24 +80,31 @@ handle(){  # handle "/команда аргументы"
     /status)   reply "Статус" "$("$DD/awgctl.sh" status 2>&1)";;
     /ip)       reply "Внешние IP" "$("$DD/awgctl.sh" ip 2>&1)";;
     /switch)   if [ -z "$arg" ]; then reply "Переключение" "Укажите канал: /switch main | backup | имя ($TUNS)"; else reply "Переключение" "$("$DD/awgctl.sh" switch "$arg" 2>&1)"; fi;;
+    /swap)     if [ "$arg" = confirm ]; then reply "Смена ролей" "$("$DD/awgctl.sh" swap 2>&1)"; else reply "Смена ролей" "Для подтверждения: /swap confirm"; fi;;
     /auto)     reply "Авто-режим" "$("$DD/awgctl.sh" auto 2>&1)";;
     /events)   reply "События" "$("$DD/awgctl.sh" events "${arg:-15}" 2>&1)";;
     /stats)    reply "Статистика" "$("$DD/awgctl.sh" stats "${arg:-7}" 2>&1)";;
     /selftest) out=$(NO_COLOR=1 "$DD/selftest.sh" 2>&1 | grep -v -E '^  OK |^$|^== '); reply "Самопроверка" "${out:-все проверки пройдены}";;
     /restart)  systemctl restart awg-failover; sleep 6; reply "Перезапуск сторожа" "$("$DD/awgctl.sh" status 2>&1)";;
-    /start|/help) reply "Команды" $'/status  состояние каналов\n/ip  внешние IP\n/switch main|backup|имя  вручную на канал\n/auto  вернуть автоматику\n/events [N]  последние события\n/stats [дней]  статистика\n/selftest  самопроверка (только замечания)\n/restart  перезапустить сторож';;
+    /start|/help) reply "Команды" $'/status  состояние каналов\n/ip  внешние IP\n/switch main|backup|имя  вручную на канал\n/auto  вернуть автоматику\n/swap  поменять роли MAIN и BACKUP\n/events [N]  последние события\n/stats [дней]  статистика\n/selftest  самопроверка (только замечания)\n/restart  перезапустить сторож';;
     *) reply "Команда не распознана" "Список: /help";;
   esac
 }
 
 process(){  # process ФАЙЛ_С_JSON → обработать, сохранить offset
-  local u cid txt kind last="" want
+  local u cid txt kind last="" want admins
+  admins=" $(printf '%s' "$TG_CHAT" | tr ',;' '  ' | tr -cd '0-9- ') "
   want=" $(printf '%s %s' "$TG_CHAT" "${TG_VIEWERS:-}" | tr ',;' '  ' | tr -cd '0-9- ') "   # список чатов, без \r
   while IFS='|' read -r u cid txt kind; do
     [ -n "$u" ] || continue
     last=$u
     if [ -z "$cid" ]; then log "пропускаю обновление без чата (тип ${kind:-?})"; continue; fi
     case "$want" in *" $cid "*) ;; *) log "игнорирую чужой чат $cid (разрешены:$want)"; continue;; esac
+    if [[ $admins != *" $cid "* ]]; then
+      case "${txt%% *}" in
+        /switch*|/auto*|/swap*|/restart*) reply "Доступ запрещён" "Это действие доступно только администраторам"; continue;;
+      esac
+    fi
     case "$txt" in /*) log "команда: ${txt%% *}"; handle "$txt";; esac
   done < <(parse < "$1")
   [ -n "$last" ] && echo $((last+1)) > "$OFFF"

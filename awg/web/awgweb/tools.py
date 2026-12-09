@@ -288,7 +288,7 @@ def report_data(days=7):
     devices = sorted(({"key": k, "name": (nm.get(k) or {}).get("name", ""), "ip": (nm.get(k) or {}).get("ip", k), "mac": (nm.get(k) or {}).get("mac", ""),
                        "down": v[0], "up": v[1]} for k, v in dev.items()), key=lambda x: -(x["down"] + x["up"]))[:25]
     return {"days": days, "since": since, "hours": len(hrs), "coverage": round(100.0 * len(hrs) / (days * 24), 1),
-            "main": stats_from_events(days), "main_name": e.get("MAIN", "awgmain"), "tunnels": tun, "speed": speed, "routes": routes,
+            "main": stats_from_events(days), "main_name": tunnel_roles(e)[0], "tunnels": tun, "speed": speed, "routes": routes,
             "acct": e.get("TRAFFIC_ACCT") == "yes", "devices": devices}
 
 

@@ -72,27 +72,27 @@ def get_tunnel(name):
     return name
 
 
+def tunnel_operation(h, operation, *args):
+    h.act(operation, args[0] if args else "")
+    rc, out = run([os.path.join(DD, "awgctl.sh"), operation] + list(args), timeout=55,
+                  env={"FORCEF": FORCEF, "STATEF": STATEF})
+    _OV["v"] = None
+    return {"ok": rc == 0, "msg": out.strip()}
+
+
 def api_tunnel_switch(h, d):
-    t = get_tunnel(str(d.get("name", "")))
-    write_secure(FORCEF, t + "\n", 0o644)
-    h.act("switch", t)
-    for _ in range(60):          # круг сторожа с проверками качества бывает дольше 10 с
-        time.sleep(0.5)
-        if state().get("ACTIVE") == t:
-            return {"ok": True, "msg": "активен %s (выбран вручную). Вернуть автоматику: «Авто»" % t}
-        if not read_file(FORCEF).strip():
-            return {"ok": False, "msg": "сторож отклонил переключение: канал %s не отвечает" % t}
-    st = state().get("ACTIVE", "?")
-    return {"ok": False, "msg": "не переключилось за 30 с (сейчас %s): канал %s не отвечает или сторож не запущен" % (st, t)}
+    name = str(d.get("name", ""))
+    if name not in ("main", "backup"):
+        get_tunnel(name)
+    return tunnel_operation(h, "switch", name)
 
 
 def api_tunnel_auto(h, d):
-    try:
-        os.remove(FORCEF)
-    except OSError:
-        pass
-    h.act("auto")
-    return {"ok": True, "msg": "автоматический выбор канала включён"}
+    return tunnel_operation(h, "auto")
+
+
+def api_tunnel_swap(h, d):
+    return tunnel_operation(h, "swap")
 
 
 def api_tunnel_test(h, d):
@@ -211,7 +211,8 @@ def api_settings_get(h, q):
     e = env()
     vals = {k: e.get(k, DEFAULTS.get(k, "")) for k in SETTINGS}
     return {"values": vals, "labels": {k: v[2] for k, v in SETTINGS.items()},
-            "pbr": {k: e.get(k, "") for k in ("TABLE", "MARK", "PRIO", "RAIL_IF", "WANIF", "MAIN", "BACKUP", "TUNNELS_EXTRA", "VPS_IP")}}
+            "pbr": dict({k: e.get(k, "") for k in ("TABLE", "MARK", "PRIO", "RAIL_IF", "WANIF", "TUNNELS_EXTRA", "VPS_IP")},
+                        **dict(zip(("MAIN", "BACKUP"), tunnel_roles(e))))}
 
 
 def api_settings_set(h, d):

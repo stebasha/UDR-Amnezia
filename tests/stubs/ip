@@ -7,6 +7,7 @@ case "$1 $2" in
   "rule show") echo "32504:	from all fwmark 0x6a0000/0x7e0000 lookup 178.wgclt1"; exit 0;;
   "route replace") echo "$*" >> $S/routes.log
                    # таблица PBR в файле $S/rt-ТАБЛИЦА: «ip -4 route show table» видит то, что поставлено
+                   [ ! -e "$S/reject-route/$5" ] || exit 2
                    tb=${!#}; f=$S/rt-$tb
                    if [ "$3" = blackhole ]; then grep -qx "blackhole default metric 200" $f 2>/dev/null || echo "blackhole default metric 200" >> $f
                    else sed -i "/^default dev [^ ]* scope link metric $7\$/d" $f 2>/dev/null; echo "default dev $5 scope link metric $7" >> $f; fi

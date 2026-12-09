@@ -249,11 +249,18 @@ def fmt_env(k, v):
     return "%s=%s" % (k, v)
 
 
+def tunnel_roles(e=None):
+    e = e or env()
+    main, backup = e.get("MAIN") or "awgmain", e.get("BACKUP", "")
+    if (backup and main != backup and backup not in e.get("ROUTE_ONLY", "").split()
+            and read_file(os.path.join(DD, "awg-roles")).strip() == "%s %s" % (backup, main)):
+        return backup, main
+    return main, backup
+
+
 def tunnels(e=None):
     e = e or env()
-    t = [e.get("MAIN") or "awgmain"]
-    if e.get("BACKUP"):
-        t.append(e["BACKUP"])
+    t = [name for name in tunnel_roles(e) if name]
     t += [x for x in e.get("TUNNELS_EXTRA", "").split() if x]
     return t
 

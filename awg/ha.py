@@ -19,6 +19,7 @@ Home Assistant сам находит устройство «UDR-Amnezia» (ин�
 Брокер недоступен — служба переподключается с паузой и сторожу не мешает.
 """
 import json
+import fcntl
 import os
 import re
 import socket
@@ -276,14 +277,28 @@ def handle(topic, payload, c):
     a = Act()
     names = P.tunnels(P.env())
     if topic == SET_MODE:
-        if payload == "auto":
-            return P.api_tunnel_auto(a, {}).get("msg", "автоматический выбор")
-        if payload in names:
-            # как «Активировать» в панели, но без ожидания сторожа (до 30 с): новое состояние уйдёт следующей публикацией,
-            # отказ сторожа (канал не отвечает) виден в HA по «Канал» = прежний/auto
-            P.write_secure(P.FORCEF, payload + "\n", 0o644)
-            a.act("switch", payload)
-            return "ручной выбор %s передан сторожу" % payload
+        if payload == "auto" or payload in names:
+            # MQTT-команды продолжают передавать ручной выбор без ожидания проб.
+            # Тот же замок исключает запись во время CLI/веб/Telegram-транзакции.
+            try:
+                with open(P.FORCEF + ".operation.lock", "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if os.path.exists(P.FORCEF + ".operation"):
+                        return "сторож уже выполняет переключение"
+                    if payload == "auto":
+                        try:
+                            os.remove(P.FORCEF)
+                        except FileNotFoundError:
+                            pass
+                        a.act("auto")
+                        return "автоматический выбор"
+                    P.write_secure(P.FORCEF, payload + "\n", 0o644)
+                    a.act("switch", payload)
+                    return "ручной выбор %s передан сторожу" % payload
+            except BlockingIOError:
+                return "другая операция переключения уже выполняется"
+            except OSError:
+                return "не удалось передать запрос сторожу"
         return "неизвестный канал «%s»" % payload[:40]
     if topic.startswith(SET_ROUTE):
         rid = topic[len(SET_ROUTE):]
