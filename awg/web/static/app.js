@@ -1356,7 +1356,7 @@
         for (const r of rows) r.line.classList.toggle('hidden', !r.term.includes(term));
       });
       add(entries, rows.map((r) => r.line));
-      replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC, поэтому IP может меняться. Для уже открытых соединений может потребоваться переподключение.')),
+      replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC. При отказе всех туннелей действует настройка аварийного WAN.')),
         rows.length ? [search, entries, save] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));
     }).catch((e) => { box.textContent = e.message; });
     return card(T('Маршруты устройств'), box, { icon: 'users' });

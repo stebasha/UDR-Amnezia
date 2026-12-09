@@ -397,7 +397,7 @@ window.AWG_EN = {
  "По правилам UniFi и GeoIP": "Use UniFi and GeoIP rules",
  "Только через VPN": "VPN only",
  "Напрямую": "Direct",
- "Ручной режим важнее GeoIP и исключений. Правило привязано к MAC, поэтому IP может меняться. Для уже открытых соединений может потребоваться переподключение.": "This policy overrides GeoIP and exclusions. It follows the MAC address when the IP changes. Existing connections may need to reconnect.",
+ "Ручной режим важнее GeoIP и исключений. Правило привязано к MAC. При отказе всех туннелей действует настройка аварийного WAN.": "This policy overrides GeoIP and exclusions. It follows the MAC address. The emergency WAN setting applies if all tunnels fail.",
  "Подключите устройство к локальной сети, чтобы выбрать его.": "Connect a device to the local network to select it.",
  "Аварийный выход через WAN": "Emergency WAN fallback",
  "Если все VPN-каналы недоступны, интернет временно идёт напрямую, даже у устройств в режиме «Только через VPN».": "If all VPN channels are unavailable, traffic temporarily goes directly over WAN, including VPN-only devices.",

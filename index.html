@@ -2852,6 +2852,8 @@ extip() {
 }
 health() {   # $1=active $2=возраст handshake основного $3=запасного
   if ! systemctl is-active --quiet awg-failover; then echo "CRITICAL: сторож awg-failover не работает"
+  elif [ "$1" = none ] &amp;&amp; grep -qx WAN_FALLBACK=1 "${STATEF:-${AWG_RUN:-/run}/awg-state}" 2&gt;/dev/null; then
+    echo "DEGRADED: интернет временно идёт напрямую через аварийный WAN"
   elif [ "$1" = none ]; then echo "CRITICAL: нет AWG-маршрута в таблице PBR"
   elif [ "$1" != "$MAIN" ]; then echo "DEGRADED: работаем на запасном канале $1"
   elif [ -n "$BACKUP" ] &amp;&amp; { [ "$3" -lt 0 ] || [ "$3" -gt 300 ]; }; then echo "DEGRADED: запасной канал не отвечает"
@@ -3036,7 +3038,7 @@ case "${1:-daemon}" in
   *)      echo "использование: $0 [daemon|report|test]"; exit 1 ;;
 esac
 EOF
-chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 259 строк">Показать целиком · 259 строк</button></figure>
+chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 261 строк">Показать целиком · 261 строк</button></figure>
   </div></div>
 
   <div class="step"><div class="sn">10.4</div><div class="sb">
