@@ -1414,7 +1414,7 @@
     updateSummary();
     return { node: el('details', null, selected, search, list), value: () => [...chosen].sort().join(' ') };
   }
-  function settingsForm(title, ic, keys, data, note) {
+  function settingsForm(title, ic, keys, data, note, compact = false) {
     const ctl = {}, fields = {};
     const rows = keys.map((k) => {
       const sp = SPEC[k], v = data.values[k] || '';
@@ -1439,7 +1439,7 @@
         ctl[k] = () => inp.value.trim();
       }
       fields[k] = c;
-      return el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, TM(data.labels[k] || k)), el('span', null, sp.hint)),
+      return el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, TM(data.labels[k] || k)), el('span', null, sp.hint), compact ? null : el('div', { class: 'small muted mono' }, k)),
         el('div', { class: 'ctl' + (sp.t === 'bool' ? ' auto' : '') }, c));
     });
     if (fields.LISTS_MODE) {
@@ -1494,7 +1494,7 @@
       domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); }),
       outCard,
       // всё, что решает «туннель или напрямую», — в одной форме: режим, страны и исключения в обе стороны
-      settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus()),
+      settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus(), true),
       el('details', null, el('summary', null, T('Дополнительные настройки')),
       pbr,
       settingsForm(T('Защита от утечек'), 'shield', ['LEAK_GUARD', 'LEAK_V6'], d),
