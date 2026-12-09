@@ -621,6 +621,7 @@ def v_https_urls(v):
 
 SETTINGS = {
     # ключ: (проверка, службы для перезапуска, описание)
+    "FAILOVER_WAN": (v_choice("yes", "no"), ["awg-failover"], "Аварийный выход через WAN"),
     "RECOVER_SEC": (v_int(30, 86400), ["awg-failover"], "Возврат на приоритетный канал после, с"),
     "QUALITY": (v_choice("yes", "no"), ["awg-failover"], "Переключение по качеству"),
     "QUALITY_LOSS": (v_int(5, 100), ["awg-failover"], "Порог потерь, %"),
@@ -664,7 +665,7 @@ SETTINGS = {
     "SEC_RATE_BAN_HOURS": (v_int(1, 168), ["awg-guard"], "Блокировка за подбор паролей на, ч"),
     "SEC_ALLOW_IPS": (v_hosts, ["awg-guard"], "Адреса, которые не блокируются никогда"),
 }
-DEFAULTS = {"RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
+DEFAULTS = {"FAILOVER_WAN": "yes", "RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
             "CHECK_RX_MIN": "65536", "CHECK_MAX_AGE": "60", "RECHECK_AFTER": "120", "RECHECK_SLOW": "30", "RECHECK_MAX": "60",
             "LEAK_GUARD": "no", "LEAK_V6": "block", "UI_FIX": "no", "UI_DOMAINS": "ui.com", "UI_DNS": "9.9.9.9",
             "DNS_ALL_TUNNEL": "no", "LISTS_MODE": "off", "DNS_INTERCEPT": "no", "DNS_BLOCK_DOT": "no", "TRAFFIC_ACCT": "no", "AUTO_TUNE": "no",

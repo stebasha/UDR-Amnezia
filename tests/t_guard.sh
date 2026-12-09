@@ -99,6 +99,13 @@ ck "у клиента только VPN выход в WAN заблокирова�
 ck "локальный IPv4 для VPN-клиента исключён из правила" 'iptables -S AWG_GUARD | grep -q "ee:20 .* -d 192.168.0.0/16 -j RETURN"'
 printf 'LEAK_V6=route\n' >> "$DD/awg.env"
 $G apply
+printf 'WAN_FALLBACK=1\n' > "$AWG_RUN/awg-state"
+printf 'LEAK_GUARD=yes\n' >> "$DD/awg.env"
+$G apply
+ck "аварийный WAN снимает блокировку только для основного маршрута" 'iptables -S AWG_GUARD | grep -q "ee:20 .* -j RETURN" && ! iptables -S AWG_GUARD | grep -q "ee:20 .*! -o awg+" && ! iptables -S AWG_GUARD | grep -q "0x6a0000/0x7e0000.*DROP" && iptables -S AWG_GUARD | grep -q "0x6c0000/0x7e0000.*DROP"'
+rm -f "$AWG_RUN/awg-state"
+printf 'LEAK_GUARD=no\n' >> "$DD/awg.env"
+$G apply
 ck "IPv6 помечается для VPN, при отсутствии маршрута WAN заблокирован" 'ip6tables -t mangle -S AWG_DIRECT_POST | grep -q "ee:20 .*MARK --set-xmark 0x6a0000/0x7f0000" && ip6tables -S AWG_GUARD | grep -q "ee:20 .*! -o awg+ -j DROP"'
 printf 'CLIENT_ROUTES=""\n' >> "$DD/awg.env"
 $G apply

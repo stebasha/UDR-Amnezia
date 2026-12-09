@@ -82,7 +82,7 @@ path_for_pbr(){
     awg*) c_ok "$a → через туннель $iface ($why)";;
     "") c_warn "$a → маршрут недоступен ($why)";;
     "$wan")
-      if [ "$mark" = 0 ]; then
+      if [ "$mark" = 0 ] || grep -qx WAN_FALLBACK=1 "$STATEF" 2>/dev/null; then
         c_info "$a → напрямую через $iface ($why)"
       else
         c_warn "$a → ядро выбрало WAN для метки PBR; проверьте правила PBR и Kill Switch"

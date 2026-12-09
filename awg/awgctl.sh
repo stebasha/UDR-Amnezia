@@ -46,7 +46,11 @@ cmd_status(){
   else
     printf 'MAIN: %s · BACKUP: %s\n' "$MAIN" "${BACKUP:--}"
   fi
-  echo "Активный канал : ${a:-нет (трафик PBR блокируется)}${forced:+ (выбран вручную)}"
+  if [ "${WAN_FALLBACK:-0}" = 1 ]; then
+    echo "Активный канал : аварийный WAN (напрямую)"
+  else
+    echo "Активный канал : ${a:-нет (трафик PBR блокируется)}${forced:+ (выбран вручную)}"
+  fi
   if [ -n "$UPDATED" ]; then upd=$(( $(date +%s) - UPDATED )); [ $upd -gt 30 ] && echo "ВНИМАНИЕ        : состояние сторожа не обновлялось ${upd} с (awg-failover работает?)"; fi
   printf '%-12s %-10s %-9s %-8s\n' Туннель handshake потери RTT
   for t in $TUNS; do

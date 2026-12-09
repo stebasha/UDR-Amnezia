@@ -439,7 +439,7 @@
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
     replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
     replace($('#ver'), 'v' + ov.version);
-    replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.active || T('нет'))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
+    replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }
 
   // ===================================================================== маршрутизатор страниц
@@ -1388,6 +1388,7 @@
 
   // ===================================================================== формы настроек
   const SPEC = {
+    FAILOVER_WAN: { t: 'bool', hint: T('Если все VPN-каналы недоступны, интернет временно идёт напрямую, даже у устройств в режиме «Только через VPN».') },
     RECOVER_SEC: { t: 'num', unit: T('с'), hint: T('Сколько основной канал должен проработать стабильно, прежде чем сторож вернётся на него.') },
     QUALITY: { t: 'bool', hint: T('Уходить с канала, если потери или задержка выше порога, а другой канал лучше.') },
     QUALITY_LOSS: { t: 'num', unit: '%', hint: T('Потери пакетов, при которых канал считается плохим.') },
@@ -1787,7 +1788,7 @@
     try {
       const d = await settings(true);
       add(body, [
-        settingsForm(T('Переключение каналов'), 'switch', ['RECOVER_SEC', 'QUALITY', 'QUALITY_LOSS', 'QUALITY_RTT', 'MIN_DWELL'], d,
+        settingsForm(T('Переключение каналов'), 'switch', ['FAILOVER_WAN', 'RECOVER_SEC', 'QUALITY', 'QUALITY_LOSS', 'QUALITY_RTT', 'MIN_DWELL'], d,
           el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Сторож проверяет каналы каждые несколько секунд (HTTPS к 1.1.1.1, 8.8.8.8, 9.9.9.9). При падении активного — уходит на следующий по приоритету; на основной возвращается после стабильной работы.')))),
         settingsForm(T('Экономия ресурсов роутера'), 'cpu', ['CHECK_RX_MIN', 'CHECK_MAX_AGE', 'RECHECK_AFTER', 'RECHECK_SLOW', 'RECHECK_MAX'], d,
           el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Значения по умолчанию подходят почти всем: меньше запросов через туннели и процессов на роутере без потери скорости переключения.')))),

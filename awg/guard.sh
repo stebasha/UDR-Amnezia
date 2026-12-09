@@ -43,18 +43,31 @@ WANS_TTL=${WANS_TTL:-30}   # WAN и интерфейсы подсетей VPN-с
 # метки маршрутов читает сам bash, сверка — по одному снимку FORWARD/PREROUTING, время — printf %(%s)T.
 epoch(){ printf -v "$1" '%(%s)T' -1; }
 
+state_is_wan(){
+  local line
+  [ "${FAILOVER_WAN:-yes}" = yes ] && [ -r "$1" ] || return 1
+  while IFS= read -r line; do [ "$line" != WAN_FALLBACK=1 ] || return 0; done < "$1"
+  return 1
+}
+
 load(){
   TABLE=""; MARK=""; WANIF=""
   LEAK_GUARD=yes; LEAK_V6=block; TUN_DOMAINS=""; TUN_CLIENTS=""; DIRECT_DOMAINS=""; DIRECT_SUBNETS=""; EXTRA_SUBNETS=""; LISTS_MODE=off; GEO_COUNTRIES=""
   DNS_INTERCEPT=no; DNS_CLIENTS=""; DNS_BLOCK_DOT=no; CLIENT_ROUTES=""
   [ -r "$DD/awg.env" ] && . "$DD/awg.env"
   MASK=${MARK#*/}; [ "$MASK" = "$MARK" ] && MASK=0xffffffff
-  ROUTE_MARKS=""
-  local f l
+  ROUTE_MARKS=""; WAN_MARKS=""
+  local base=${STATEF:-${AWG_RUN:-/run}/awg-state} f l rid
+  MAIN_WAN=0
+  if state_is_wan "$base"; then MAIN_WAN=1; WAN_MARKS="$MARK "; fi
   for f in "$DD"/route.d/*.env; do
     [ -r "$f" ] || continue
+    rid=${f##*/}; rid=${rid%.env}
     while IFS= read -r l || [ -n "$l" ]; do
-      [[ $l =~ ^MARK=\"?([0-9a-fx/]+)\"?$ ]] && [[ " $ROUTE_MARKS" != *" ${BASH_REMATCH[1]} "* ]] && ROUTE_MARKS+="${BASH_REMATCH[1]} "
+      if [[ $l =~ ^MARK=\"?([0-9a-fx/]+)\"?$ ]] && [[ " $ROUTE_MARKS" != *" ${BASH_REMATCH[1]} "* ]]; then
+        ROUTE_MARKS+="${BASH_REMATCH[1]} "
+        if state_is_wan "$base-$rid"; then WAN_MARKS+="${BASH_REMATCH[1]} "; fi
+      fi
     done < "$f"
   done
   V6ON=0; case "$LEAK_V6" in block|route) V6ON=1;; esac
@@ -136,7 +149,7 @@ client_rules(){
     mac=${entry%,*}; mode=${entry#*,}
     [[ $mac =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ && $mode =~ ^(vpn|direct)$ ]] || continue
     src=(-i 'br+' -m mac --mac-source "$mac" -m conntrack --ctdir ORIGINAL)
-    if [ "$table" = nat ] || { [ "$table" = filter ] && [ "$mode" = direct ]; }; then
+    if [ "$table" = nat ] || { [ "$table" = filter ] && { [ "$mode" = direct ] || [ "$MAIN_WAN" = 1 ]; }; }; then
       B "$fw" -t "$table" -A "$chain" "${src[@]}" -j RETURN
       continue
     fi
@@ -166,17 +179,17 @@ build_leak(){  # $1 = список WAN-интерфейсов
   iptables -t filter -N $CF 2>/dev/null; B iptables -t filter -F $CF
   local m
   client_rules iptables filter "$CF"
-  if [ "$LEAK_GUARD" = yes ] && [ -n "$MARK" ]; then for w in $1; do for m in $MARK $ROUTE_MARKS; do B iptables -t filter -A $CF -o "$w" -m mark --mark "$m" -j DROP; done; done; fi
+  if [ "$LEAK_GUARD" = yes ] && [ -n "$MARK" ]; then for w in $1; do for m in $MARK $ROUTE_MARKS; do [[ " $WAN_MARKS" != *" $m "* ]] || continue; B iptables -t filter -A $CF -o "$w" -m mark --mark "$m" -j DROP; done; done; fi
   jump_first iptables filter FORWARD $CF
   if command -v ip6tables >/dev/null && guard6; then
     ip6tables -t filter -N $CF 2>/dev/null; B ip6tables -t filter -F $CF
     client_rules ip6tables filter "$CF"
     if [ "$LEAK_GUARD" = yes ] && [ "$V6ON" = 1 ]; then
     for w in $1; do
-      if [ -n "$MARK" ]; then for m in $MARK $ROUTE_MARKS; do B ip6tables -t filter -A $CF -o "$w" -m mark --mark "$m" -j REJECT --reject-with icmp6-adm-prohibited; done; fi
-      for s in $EXTRA_SUBNETS; do i=$(sub_iface "$s"); [ -n "$i" ] && B ip6tables -t filter -A $CF -i "$i" -o "$w" -j REJECT --reject-with icmp6-adm-prohibited; done
+      if [ -n "$MARK" ]; then for m in $MARK $ROUTE_MARKS; do [[ " $WAN_MARKS" != *" $m "* ]] || continue; B ip6tables -t filter -A $CF -o "$w" -m mark --mark "$m" -j REJECT --reject-with icmp6-adm-prohibited; done; fi
+      [ "$MAIN_WAN" = 1 ] || for s in $EXTRA_SUBNETS; do i=$(sub_iface "$s"); [ -n "$i" ] && B ip6tables -t filter -A $CF -i "$i" -o "$w" -j REJECT --reject-with icmp6-adm-prohibited; done
       # «домены через туннель» работают по IPv4: их IPv6-адреса (AAAA) отклоняем, и устройства переходят на IPv4 → туннель
-      [ -n "$TUN_DOMAINS" ] && B ip6tables -t filter -A $CF -i br+ -o "$w" -m set --match-set ${DOMSET}6 dst -j REJECT --reject-with icmp6-adm-prohibited
+      [ "$MAIN_WAN" = 0 ] && [ -n "$TUN_DOMAINS" ] && B ip6tables -t filter -A $CF -i br+ -o "$w" -m set --match-set ${DOMSET}6 dst -j REJECT --reject-with icmp6-adm-prohibited
     done
     fi
     jump_first ip6tables filter FORWARD $CF
@@ -352,9 +365,9 @@ apply_body(){
     list_n LISTN $LISTSET; list_n GEON $GEOSET
   fi
   local hl="" hg=""; [ "$LISTN" -gt 0 ] && hl=L; [ "$GEON" -gt 0 ] && hg=G   # без $( ): каждая подстановка — fork
-  printf -v h 'g12|%s|%s|%s%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$DNS_INTERCEPT $DNS_BLOCK_DOT $DNS_CLIENTS" "$LISTS_MODE" \
+  printf -v h 'g13|%s|%s|%s%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$DNS_INTERCEPT $DNS_BLOCK_DOT $DNS_CLIENTS" "$LISTS_MODE" \
     "$hl" "$hg" "$MARK" "$ROUTE_MARKS" "$W" "$LEAK_GUARD" "$LEAK_V6" \
-    "$TUN_DOMAINS" "$TUN_CLIENTS" "$DIRECT_DOMAINS" "$DIRECT_SUBNETS" "$EXTRA_SUBNETS" "$SUBIF" "$CLIENT_ROUTES"
+    "$TUN_DOMAINS" "$TUN_CLIENTS" "$DIRECT_DOMAINS" "$DIRECT_SUBNETS" "$EXTRA_SUBNETS" "$SUBIF" "$CLIENT_ROUTES $MAIN_WAN $WAN_MARKS"
   { IFS= read -r old < "$HASHF"; } 2>/dev/null   # IFS= — отпечаток может кончаться пробелом (интерфейсы подсетей): без него «изменился» каждый проход
   # по одному снимку родительских цепочек на проход; не прочитался (блокировка xtables) — в следующий проход
   mpre=$(iptables -t mangle -S PREROUTING 2>/dev/null) || return 0
