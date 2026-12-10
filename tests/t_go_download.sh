@@ -14,7 +14,7 @@ fixture_sha=$(sha256sum "$T/$fixture_archive")
 fixture_sha=${fixture_sha%% *}
 
 curl(){
-  local url= out=
+  local url="" out=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       https://*) url=$1 ;;
