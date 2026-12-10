@@ -1884,6 +1884,10 @@
         el('div', { class: 'field' }, el('label', null, T('ntfy: адрес темы')), ntfy, el('span', { class: 'hint' }, T('ntfy.sh или свой сервер; приоритет по важности события.'))),
         el('div', { class: 'field' }, el('label', null, T('ntfy: токен')), ntok, c3))), { icon: 'bell', foot: [test, save] });
   }
+  function managementVpnOption(input) {
+    return el('div', { class: 'field' }, el('label', { class: 'row' }, input, T('Управление через VPN')),
+      el('span', { class: 'hint' }, T('Только запросы управления идут через активный туннель. При его отсутствии запрос завершится ошибкой.')));
+  }
   // журнал действия на VPS (awg-vps-job): обновлять, пока идёт; итог — по «[код N]» в конце
   async function followVpsJob(box) {
     box.classList.remove('hidden');
@@ -1916,15 +1920,16 @@
       const hs = el('input', { class: 'input mono', placeholder: '203.0.113.10', spellcheck: 'false' });
       const ps = el('input', { class: 'input mono', value: '22', inputmode: 'numeric' });
       const us = el('input', { class: 'input mono', value: 'root', spellcheck: 'false' });
+      const vpn = el('input', { type: 'checkbox' });
       const sv = el('button', { class: 'btn primary' }, T('Добавить'));
       const m = modal(T('Ещё один свой VPS'), el('div', null, el('p', { class: 'muted small' }, T('Ключ роутера общий для всех VPS. После добавления выберите VPS в списке и нажмите «Добавить ключ роутера» или «Подключить и настроить».')),
         el('div', { class: 'form-grid' },
           el('div', { class: 'field' }, el('label', null, T('Название')), lb),
           el('div', { class: 'field' }, el('label', null, T('Адрес VPS')), hs),
           el('div', { class: 'field' }, el('label', null, T('Порт SSH')), ps),
-          el('div', { class: 'field' }, el('label', null, T('Пользователь')), us))), [el('button', { class: 'btn', onclick: () => m.close() }, T('Отмена')), sv]);
+          el('div', { class: 'field' }, el('label', null, T('Пользователь')), us)), managementVpnOption(vpn)), [el('button', { class: 'btn', onclick: () => m.close() }, T('Отмена')), sv]);
       sv.addEventListener('click', () => busy(sv, async () => {
-        try { const x = await api('/api/vps', { new: true, label: lb.value.trim(), host: hs.value.trim(), port: ps.value.trim(), user: us.value.trim() }); ok(x.msg); m.close(); rerender(x.vps); } catch (e) { err(e); }
+        try { const x = await api('/api/vps', { new: true, label: lb.value.trim(), host: hs.value.trim(), port: ps.value.trim(), user: us.value.trim(), via_vpn: vpn.checked }); ok(x.msg); m.close(); rerender(x.vps); } catch (e) { err(e); }
       }));
     });
     const delV = el('button', { class: 'btn danger' }, T('Убрать из списка'));
@@ -1933,13 +1938,14 @@
       try { ok((await api('/api/vps/del', { vps: vid })).msg); rerender('main'); } catch (e) { err(e); }
     });
     const vlabel = el('input', { class: 'input', value: r.label || '', maxlength: 40, placeholder: vid === 'main' ? T('основной') : '' });
+    const vpn = el('input', { type: 'checkbox', checked: r.via_vpn });
     const host = el('input', { class: 'input mono', value: r.host, placeholder: r.host_default || '203.0.113.10', spellcheck: 'false' });
     const port = el('input', { class: 'input mono', value: r.port, inputmode: 'numeric' });
     const user = el('input', { class: 'input mono', value: r.user, spellcheck: 'false' });
     const out = el('div', { class: 'out hidden' });
     const show = (text) => { paint(out, text); out.classList.remove('hidden'); };
     const save = el('button', { class: 'btn primary' }, icon('check', 'sm'), T('Сохранить'));
-    save.addEventListener('click', () => busy(save, async () => { try { ok((await api('/api/vps', { vps: vid, label: vlabel.value.trim(), host: host.value.trim(), port: port.value.trim(), user: user.value.trim() })).msg); } catch (e) { err(e); } }));
+    save.addEventListener('click', () => busy(save, async () => { try { ok((await api('/api/vps', { vps: vid, label: vlabel.value.trim(), host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), via_vpn: vpn.checked })).msg); } catch (e) { err(e); } }));
     const test = el('button', { class: 'btn' }, icon('activity', 'sm'), T('Проверить подключение'));
     test.addEventListener('click', () => busy(test, async () => { try { const x = await api('/api/vps/test', { vps: vid }); (x.ok ? ok : err)(x.ok ? T('VPS доступен') : T('VPS недоступен')); show(x.msg); } catch (e) { err(e); } }));
     const st = el('button', { class: 'btn' }, icon('activity', 'sm'), T('Состояние сервера'));
@@ -1976,7 +1982,7 @@
       const pw = await promptPw(T('Подключить VPS?'), T('Роутер войдёт на VPS (пароль VPS — только для первого входа, не сохраняется), положит туда свой ключ, соберёт AmneziaWG из исходников amnezia-vpn (3–7 минут), создаст сервер и добавит туннель. Нужны Ubuntu или Debian и root. Существующие туннели не трогаются.'));
       if (pw == null) return;
       try {
-        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'setup', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), vps_password: vpw.value,
+        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'setup', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), via_vpn: vpn.checked, vps_password: vpw.value,
           name: tname.value.trim(), awg_port: aport.value.trim(), current: pw })).msg);
         vpw.value = '';
         await follow();
@@ -1990,7 +1996,7 @@
       const pw = await promptPw(T('Добавить ключ роутера на VPS?'), T('Для VPS, где сервер уже настроен: роутер войдёт по паролю один раз и добавит свой ключ в ~/.ssh/authorized_keys. Дальше обновление, состояние, ключи и обфускация — без пароля. Сервер не меняется.'));
       if (pw == null) return;
       try {
-        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'addkey', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), vps_password: vpw.value, current: pw })).msg);
+        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'addkey', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), via_vpn: vpn.checked, vps_password: vpw.value, current: pw })).msg);
         vpw.value = '';
         await follow();
       } catch (e) { err(e); }
@@ -2011,7 +2017,7 @@
             el('div', { class: 'field' }, el('label', null, T('Название')), vlabel),
             el('div', { class: 'field' }, el('label', null, T('Адрес VPS')), host, el('span', { class: 'hint' }, r.host_default ? T('Пусто — ваш VPS из настройки: ') + r.host_default : T('IP или имя сервера'))),
             el('div', { class: 'field' }, el('label', null, T('Порт SSH')), port),
-            el('div', { class: 'field' }, el('label', null, T('Пользователь')), user),
+            el('div', { class: 'field' }, el('label', null, T('Пользователь')), user), managementVpnOption(vpn),
             el('div', { class: 'field' }, el('label', null, T('Пароль VPS')), vpw),
             el('div', { class: 'field' }, el('label', null, T('Имя нового туннеля')), tname),
             el('div', { class: 'field' }, el('label', null, T('Порт AmneziaWG (UDP)')), aport, el('span', { class: 'hint' }, T('Откройте его в файрволе хостера')))),
@@ -2503,12 +2509,13 @@
       const tok = el('input', { class: 'input mono', type: 'password', autocomplete: 'off', placeholder: p.token_set ? T('задан — оставьте пустым, чтобы не менять') : T('в 3x-ui: «Учетная запись → Токен API»') });
       const host = el('input', { class: 'input mono', value: p.host, placeholder: p.host_default || 'vps.example.com', spellcheck: 'false' });
       const insec = el('input', { type: 'checkbox', checked: p.insecure });
+      const vpn = el('input', { type: 'checkbox', checked: p.via_vpn });
       const sw = el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, T('Без проверки сертификата')), el('span', null, T('Для самоподписанного сертификата панели 3x-ui.'))),
         el('div', { class: 'ctl auto' }, el('label', { class: 'switch' }, insec, el('span', { class: 'knob' }))));
       const save = el('button', { class: 'btn primary' }, icon('check', 'sm'), p.id ? T('Сохранить') : T('Добавить панель'));
       save.addEventListener('click', () => busy(save, async () => {
         try {
-          const x = await api('/api/xui', { id: p.id, label: label.value.trim(), url: url.value.trim(), token: tok.value.trim(), host: host.value.trim(), insecure: insec.checked });
+          const x = await api('/api/xui', { id: p.id, label: label.value.trim(), url: url.value.trim(), token: tok.value.trim(), host: host.value.trim(), insecure: insec.checked, via_vpn: vpn.checked });
           ok(x.msg); sel = x.id; rerender();
         } catch (e) { err(e); }
       }));
@@ -2518,7 +2525,7 @@
           el('div', { class: 'field' }, el('label', null, T('Адрес панели')), url, el('span', { class: 'hint' }, T('Как в браузере, вместе с секретным путём (webBasePath), без /panel'))),
           el('div', { class: 'field' }, el('label', null, T('API-токен')), tok),
           el('div', { class: 'field' }, el('label', null, T('Адрес сервера для туннеля')), host, el('span', { class: 'hint' }, T('Пусто — как в ссылках 3x-ui: узел или адрес панели')))),
-        sw) };
+        managementVpnOption(vpn), sw) };
     };
     const out = el('div', { class: 'res hidden' });
     const say = (t, good) => { out.textContent = t; out.classList.remove('hidden'); out.classList.toggle('bad', !good); };

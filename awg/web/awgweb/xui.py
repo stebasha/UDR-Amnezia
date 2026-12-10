@@ -9,6 +9,7 @@
 Конфиг собирается из ответа API так же, как это делает сама 3x-ui (amneziaWGConfigText / genAmneziaWGConfig), адрес сервера —
 как в ссылках 3x-ui (узел, shareAddrStrategy). «Обновить из 3x-ui» переносит изменённые в 3x-ui параметры на роутер."""
 from .tools import *  # noqa: F401,F403  (всё из предыдущих модулей)
+import http.client
 import urllib.error
 import urllib.request
 
@@ -84,6 +85,28 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _ManagementHTTP(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = management_socket
+
+
+class _ManagementHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = management_socket
+
+
+class _ManagementHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_ManagementHTTP, req)
+
+
+class _ManagementHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ManagementHTTPS, req, context=self._context)
+
+
 def xui_req(method, path, body=None, p=None, timeout=20):
     """Запрос к API 3x-ui: Bearer-токен, ответ {success, msg, obj} → obj; ошибки — понятным ValueError."""
     p = p if p is not None else xui_panel("")[1]
@@ -101,7 +124,11 @@ def xui_req(method, path, body=None, p=None, timeout=20):
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
     try:
-        op = urllib.request.build_opener(_SafeRedirect, urllib.request.HTTPSHandler(context=ctx) if ctx else urllib.request.HTTPHandler)
+        if p.get("via_vpn"):
+            op = urllib.request.build_opener(_SafeRedirect, urllib.request.ProxyHandler({}),
+                                            _ManagementHTTPHandler, _ManagementHTTPSHandler(context=ctx))
+        else:
+            op = urllib.request.build_opener(_SafeRedirect, urllib.request.HTTPSHandler(context=ctx) if ctx else urllib.request.HTTPHandler)
         with op.open(urllib.request.Request(url, data=data, method=method, headers=hdr), timeout=timeout) as r:
             raw = r.read(4 << 20)
     except urllib.error.HTTPError as ex:
@@ -307,6 +334,7 @@ def api_xui_get(h, q):
     go = bins_installed("amneziawg-go")
     panels = [{"id": k, "label": v.get("label", ""), "url": v.get("url", ""), "token_set": bool(v.get("token")),
                "insecure": bool(v.get("insecure")), "host": v.get("host", ""),
+               "via_vpn": v.get("via_vpn") is True,
                "host_default": urllib.parse.urlparse(v.get("url", "")).hostname or ""} for k, v in sorted(db["panels"].items())]
     tl = []
     for k, v in sorted(db["tunnels"].items()):
@@ -341,7 +369,8 @@ def api_xui_set(h, d):
             raise ValueError("недопустимые символы в названии панели")
         if not pid:
             pid = next("p%d" % i for i in range(1, 100) if "p%d" % i not in db["panels"])
-        db["panels"][pid] = {"label": label, "url": url, "token": tok, "insecure": bool(d.get("insecure")), "host": host}
+        db["panels"][pid] = {"label": label, "url": url, "token": tok, "insecure": bool(d.get("insecure")), "host": host,
+                             "via_vpn": d.get("via_vpn", old.get("via_vpn")) is True}
         xui_db_save(db)
     h.act("xui-set", {"id": pid, "url": url, "insecure": bool(d.get("insecure"))})
     return {"ok": True, "msg": "сохранено", "id": pid}

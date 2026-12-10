@@ -402,6 +402,8 @@ window.AWG_EN = {
  "Аварийный выход через WAN": "Emergency WAN fallback",
  "Если все VPN-каналы недоступны, интернет временно идёт напрямую, даже у устройств в режиме «Только через VPN».": "If all VPN channels are unavailable, traffic temporarily goes directly over WAN, including VPN-only devices.",
  "Все VPN-каналы недоступны. Работает аварийный выход через WAN.": "All VPN channels are unavailable. Emergency WAN fallback is active.",
+ "Управление через VPN": "Manage through VPN",
+ "Только запросы управления идут через активный туннель. При его отсутствии запрос завершится ошибкой.": "Only management requests use the active tunnel. Requests fail if the tunnel is unavailable.",
  "Основной PBR": "Primary PBR",
  "Домен": "Domain",
  "Сравнить доступность HTTPS через туннель и напрямую": "Compare HTTPS over VPN and WAN",

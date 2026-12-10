@@ -58,8 +58,13 @@ valid(){
   [[ $VPS_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "неверный пользователь: $VPS_USER"
   [ -f "$RKEY" ] || die "нет ключа роутера $RKEY: запустите установщик → VPS (он создаст ключ и добавит его на сервер)"
   mkdir -p "$DD/ssh"; chmod 700 "$DD/ssh"
-  SSHO=(-p "$VPS_PORT" -i "$RKEY" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts")
-  SCPO=(-q -P "$VPS_PORT" -i "$RKEY" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts")
+  MGMT_OPTS=()
+  if [ "${VPS_VIA_VPN:-no}" = yes ]; then
+    export DD
+    MGMT_OPTS=(-o ProxyUseFdpass=yes -o 'ProxyCommand=exec python3 "$DD/web/panel.py" management-ssh %h %p')
+  fi
+  SSHO=("${MGMT_OPTS[@]}" -p "$VPS_PORT" -i "$RKEY" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts")
+  SCPO=("${MGMT_OPTS[@]}" -q -P "$VPS_PORT" -i "$RKEY" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts")
 }
 vrun(){ ssh "${SSHO[@]}" "$VPS_USER@$VPS_HOST" "$@" < /dev/null; }
 vput(){ scp "${SCPO[@]}" "$@" "$VPS_USER@$VPS_HOST:/root/"; }
@@ -69,7 +74,7 @@ push_key(){  # push_key ПАРОЛЬ — положить ключ роутер�
   pub=$(cat "$RKEY.pub") || return 1
   ap=$(mktemp "$DD/.askpass.XXXXXX"); printf '#!/bin/sh\nprintf "%%s\\n" "$AWG_SSH_PASS"\n' > "$ap"; chmod 700 "$ap"
   # ssh спрашивает пароль через SSH_ASKPASS (без терминала); в аргументах и файлах пароля нет — только в окружении процесса
-  AWG_SSH_PASS="$1" SSH_ASKPASS="$ap" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w ssh -p "$VPS_PORT" -o ConnectTimeout=15 \
+  AWG_SSH_PASS="$1" SSH_ASKPASS="$ap" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w ssh "${MGMT_OPTS[@]}" -p "$VPS_PORT" -o ConnectTimeout=15 \
     -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts" -o PubkeyAuthentication=no \
     -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 "$VPS_USER@$VPS_HOST" \
     "umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && { grep -qxF '$pub' ~/.ssh/authorized_keys || echo '$pub' >> ~/.ssh/authorized_keys; }" < /dev/null

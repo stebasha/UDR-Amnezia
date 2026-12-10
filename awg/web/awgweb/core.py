@@ -421,6 +421,33 @@ def state():
     return parse_env_text(read_file(STATEF))
 
 
+def management_socket(address, timeout=15, source_address=None):
+    """TCP через активный туннель. Привязка сокета не меняет маршруты остальных программ."""
+    st = state()
+    iface = st.get("ACTIVE", "")
+    if st.get("WAN_FALLBACK") == "1" or not NAME_RE.fullmatch(iface):
+        raise OSError("управление через VPN: нет активного туннеля")
+    error = OSError("нет адреса для подключения через VPN")
+    deadline = time.monotonic() + (timeout if timeout is not None else 15)
+    for family, kind, proto, _, addr in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("истекло время подключения через VPN")
+        s = socket.socket(family, kind, proto)
+        try:
+            s.settimeout(left)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode("ascii") + b"\0")
+            if source_address:
+                s.bind(source_address)
+            s.connect(addr)
+            s.settimeout(timeout)
+            return s
+        except OSError as ex:
+            error = ex
+            s.close()
+    raise error
+
+
 def svc_active(u):
     return run(["systemctl", "is-active", "--quiet", u], timeout=5)[0] == 0
 

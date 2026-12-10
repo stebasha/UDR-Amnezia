@@ -57,6 +57,7 @@ def api_vps_get(h, q):
     tuns = [t for t in vps_sh(["tunnels"], 10, vid)[1].split() if NAME_RE.match(t)]
     return {"vps": vid, "profiles": vps_profiles(), "label": c.get("VPS_LABEL", ""),
             "host": c.get("VPS_HOST", ""), "host_default": env().get("VPS_IP", "") if vid == "main" else "",
+            "via_vpn": c.get("VPS_VIA_VPN") == "yes",
             "port": c.get("VPS_PORT", "22"), "user": c.get("VPS_USER", "root"),
             "key": os.path.exists(key), "pub": read_file(key + ".pub").strip()[:200], "tunnels": tuns,
             "running": vps_job_running(), "log": read_file(VPS_LOG)[-20000:]}
@@ -85,7 +86,11 @@ def api_vps_set(h, d):
         raise ValueError("недопустимые символы в названии VPS")
     if vid != "main":
         os.makedirs(VPS_D, mode=0o700, exist_ok=True)
-    write_secure(vps_file(vid), 'VPS_HOST="%s"\nVPS_PORT="%s"\nVPS_USER="%s"\nVPS_LABEL="%s"\n' % (host, port, user, label), 0o600)
+    path = vps_file(vid)
+    old = parse_env_text(read_file(path))
+    via_vpn = d.get("via_vpn", old.get("VPS_VIA_VPN") == "yes") is True
+    write_secure(path, 'VPS_HOST="%s"\nVPS_PORT="%s"\nVPS_USER="%s"\nVPS_LABEL="%s"\nVPS_VIA_VPN=%s\n'
+                 % (host, port, user, label, "yes" if via_vpn else "no"), 0o600)
     h.act("vps-set", {"vps": vid, "host": host, "port": port, "user": user})
     return {"ok": True, "msg": "сохранено", "vps": vid}
 
