@@ -20,7 +20,7 @@ if [ "${ROLLBACK_BINS:-}" = 1 ]; then
 fi
 AWG_GO_REF=${AWG_GO_REF:-v3.1.20260828}
 AWG_TOOLS_REF=${AWG_TOOLS_REF:-v3.1.20260812}
-GO_FALLBACK=${GO_FALLBACK:-1.25.12}     # версия Go с go.dev, если нет snap (дальше GOTOOLCHAIN=auto скачает нужную)
+GO_FALLBACK=${GO_FALLBACK:-1.25.14}     # версия Go с go.dev, если нет snap (дальше GOTOOLCHAIN=auto скачает нужную)
 SRC=${SRC:-/root/awgbuild/src}
 [ -d /data/unifi-core ] && { echo "Это роутер UniFi. Скрипт запускается на VPS."; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "Нужен root"; exit 1; }
@@ -29,13 +29,51 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q git make gcc libc6-dev curl ca-certificates
 
+# Скрипт передаётся на VPS отдельно. Этот блок одинаков в обоих скриптах сборки.
+install_fallback_go() (
+  local arch=$1 prefix=$2 archive stage sha
+  [[ $GO_FALLBACK =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?((beta|rc)[0-9]+)?$ ]] || {
+    echo "Некорректная версия GO_FALLBACK" >&2; exit 1;
+  }
+  archive=go${GO_FALLBACK}.linux-$arch.tar.gz
+  stage=$(mktemp -d "$prefix/.awg-go.XXXXXX") || exit 1
+  cleanup_go(){
+    if { [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; } &&
+       ! { [ -e "$prefix/go" ] || [ -L "$prefix/go" ]; }; then
+      mv -T -- "$stage/previous" "$prefix/go" || {
+        echo "Не удалось восстановить Go, прежняя папка: $stage/previous" >&2; return 1;
+      }
+    fi
+    rm -rf -- "$stage"
+  }
+  trap cleanup_go EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  sha=$(curl -fsS --proto =https --connect-timeout 10 --max-time 30 "https://dl.google.com/go/$archive.sha256") || exit 1
+  [[ $sha =~ ^[0-9a-f]{64}$ ]] || { echo "Не получена официальная SHA-256 для $archive" >&2; exit 1; }
+  curl -fsSL --proto =https --proto-redir =https --connect-timeout 10 --max-time 300 \
+    "https://go.dev/dl/$archive" -o "$stage/$archive" || exit 1
+  (cd "$stage" && printf '%s  %s\n' "$sha" "$archive" | sha256sum --check --status) || {
+    echo "Не совпала SHA-256 для $archive" >&2; exit 1;
+  }
+  tar -C "$stage" -xzf "$stage/$archive" || exit 1
+  [ -x "$stage/go/bin/go" ] || { echo "В архиве отсутствует go/bin/go" >&2; exit 1; }
+
+  # Перестановка каталогов на одной ФС. При отказе второй операции trap вернёт старую папку.
+  flock -x 9 || exit 1
+  [ ! -x "$prefix/go/bin/go" ] || exit 0  # параллельная сборка уже поставила Go
+  if [ -e "$prefix/go" ] || [ -L "$prefix/go" ]; then
+    mv -T -- "$prefix/go" "$stage/previous" || exit 1
+  fi
+  mv -T -- "$stage/go" "$prefix/go" || exit 1
+) 9>"$2/.awg-go.lock"
+
 ensure_go(){
   export PATH=$PATH:/snap/bin:/usr/local/go/bin
   command -v go >/dev/null 2>&1 && return 0
   if command -v snap >/dev/null 2>&1 && snap install go --classic; then return 0; fi
   local ga; case "$(uname -m)" in x86_64) ga=amd64;; aarch64) ga=arm64;; *) echo "неизвестная архитектура $(uname -m)"; exit 1;; esac
-  curl -fL --proto =https --proto-redir =https "https://go.dev/dl/go${GO_FALLBACK}.linux-$ga.tar.gz" -o /tmp/go.tgz
-  rm -rf /usr/local/go && tar -C /usr/local -xzf /tmp/go.tgz && rm -f /tmp/go.tgz
+  install_fallback_go "$ga" /usr/local
 }
 ensure_go
 export GOTOOLCHAIN=auto   # если исходникам нужна более новая версия Go, она скачается сама (с go.dev)
