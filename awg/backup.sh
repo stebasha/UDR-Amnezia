@@ -54,22 +54,53 @@ list_files(){  # относительные пути, входящие в коп
 prune(){ ls -1t "$BK"/awg-*.tgz* 2>/dev/null | tail -n +$((BK_KEEP + 1)) | while read -r o; do rm -f "$o"; done; }
 
 make_copy(){  # make_copy ПОВТОР_ПАРОЛЯ(twice|"") — собрать копию, путь в $f
-  mkdir -p "$BK"; chmod 700 "$BK"
-  local ts tmp; ts=$(date +%Y%m%d-%H%M%S); tmp=$(mktemp "$DD/.bk.XXXXXX")
-  # shellcheck disable=SC2046
-  ( cd "$DD" && tar czf "$tmp" $(list_files | tr '\n' ' ') ) || { rm -f "$tmp"; echo "не удалось собрать архив"; return 1; }
-  if [ $PLAIN = 1 ]; then
-    f=${OUT:-$BK/awg-$ts.tgz}; mv "$tmp" "$f"; chmod 600 "$f"
+  local ts directory listing
+  mkdir -p "$BK" && chmod 700 "$BK" || return 1
+  ts=$(date +%Y%m%d-%H%M%S)
+  if [ "$PLAIN" = 1 ]; then
+    f=${OUT:-$BK/awg-$ts.tgz}
+  else
+    have_ssl || { echo "нет openssl: зашифровать нельзя. Используйте --plain (небезопасно) или установите openssl."; return 1; }
+    getpass "$1" || return 1
+    f=${OUT:-$BK/awg-${PREFIX:-}$ts.tgz.enc}
+  fi
+  directory=$(dirname -- "$f")
+  copy_raw=$(mktemp "$DD/.bk.XXXXXX") || return 1
+  copy_output=""
+  trap 'rm -f -- "$copy_raw" "${copy_output:-}"' EXIT
+  copy_output=$(mktemp "$directory/.bk.XXXXXX") || return 1
+  pack_copy "$copy_raw" || { echo "не удалось собрать архив"; return 1; }
+  if [ "$PLAIN" = 1 ]; then
+    cp -- "$copy_raw" "$copy_output" || return 1
+  else
+    encrypt "$copy_raw" "$copy_output" || { echo "ошибка шифрования"; return 1; }
+    decrypt "$copy_output" "$copy_raw" || { echo "проверка копии не прошла: ошибка расшифровки"; return 1; }
+  fi
+  listing=$(tar tzf "$copy_raw" 2>/dev/null) || { echo "проверка копии не прошла: архив не читается"; return 1; }
+  if [ "$cmd" = auto ] && ! grep -Fxq awg.env <<< "$listing"; then
+    echo "проверка копии не прошла: в архиве нет awg.env"
+    return 1
+  fi
+  mv -fT -- "$copy_output" "$f" || return 1
+  if [ "$PLAIN" = 1 ]; then
     echo "ВНИМАНИЕ: копия НЕ зашифрована и содержит ключи: $f"
   else
-    have_ssl || { rm -f "$tmp"; echo "нет openssl: зашифровать нельзя. Используйте --plain (небезопасно) или установите openssl."; return 1; }
-    getpass "$1" || { rm -f "$tmp"; return 1; }
-    f=${OUT:-$BK/awg-${PREFIX:-}$ts.tgz.enc}
-    encrypt "$tmp" "$f" || { rm -f "$tmp" "$f"; echo "ошибка шифрования"; return 1; }
-    rm -f "$tmp"; chmod 600 "$f"
     echo "копия создана и зашифрована: $f ($(du -h "$f" | cut -f1))"
   fi
+  if [ "$cmd" = auto ]; then
+    n=$(wc -l <<< "$listing")
+    echo "проверка: копия расшифровывается, файлов: $n"
+  fi
+  rm -f -- "$copy_raw"
   prune
+}
+
+pack_copy(){
+  local archive=$1
+  local -a files
+  shift
+  mapfile -t files < <(list_files)
+  ( cd "$DD" && tar czf "$archive" "$@" -- "${files[@]}" )
 }
 
 open_copy(){  # open_copy ФАЙЛ ВЫХОД — расшифровать (если .enc) и проверить, что это архив tar.gz
@@ -77,7 +108,7 @@ open_copy(){  # open_copy ФАЙЛ ВЫХОД — расшифровать (ес
     *.enc) have_ssl || { echo "нет openssl"; return 1; }
            getpass || return 1
            decrypt "$1" "$2" || { echo "не удалось расшифровать (неверный пароль или файл повреждён)"; return 1; };;
-    *) cp "$1" "$2";;
+    *) cp -- "$1" "$2" || return 1;;
   esac
   tar tzf "$2" >/dev/null 2>&1 || { echo "архив повреждён или пароль неверный"; return 1; }
 }
@@ -154,16 +185,9 @@ case "$cmd" in
     exec 8>/tmp/awg-backup.lock; command -v flock >/dev/null && { flock -n 8 || { echo "автокопия уже выполняется"; exit 1; }; }
     [ -s "$DD/backup.pass" ] || { status FAIL "" "не задан пароль автокопии (панель: Резервные копии → Автокопия)"; echo "нет $DD/backup.pass"; exit 1; }
     PF=$DD/backup.pass; PREFIX=auto-; PLAIN=0; OUT=""
-    lf=$(mktemp "$DD/.bk.XXXXXX")
+    lf=$(mktemp "$DD/.bk.XXXXXX") || exit 1
     if ! make_copy > "$lf" 2>&1; then log=$(cat "$lf"); rm -f "$lf"; status FAIL "" "$log"; echo "$log"; exit 1; fi
     cat "$lf"; rm -f "$lf"
-    # проверка восстановления: расшифровать и прочитать архив, в нём должны быть настройки
-    tmp=$(mktemp "$DD/.bk.XXXXXX")
-    if ! v=$(open_copy "$f" "$tmp" 2>&1) || ! tar tzf "$tmp" 2>/dev/null | grep -qx awg.env; then
-      rm -f "$tmp" "$f"; status FAIL "" "проверка копии не прошла: ${v:-в архиве нет awg.env}"; echo "проверка не прошла"; exit 1
-    fi
-    n=$(tar tzf "$tmp" | wc -l); rm -f "$tmp"
-    echo "проверка: копия расшифровывается, файлов: $n"
     out=$(ship "$f" 2>&1); rc=$?
     echo "$out"
     msg="$(basename "$f"), $(du -h "$f" | cut -f1), файлов $n; $(echo "$out" | tr '\n' ';' | sed 's/;$//')"
@@ -206,23 +230,53 @@ case "$cmd" in
   verify|restore)
     [ -f "$FILE" ] || { [ -f "$BK/$FILE" ] && FILE=$BK/$FILE; }
     [ -f "$FILE" ] || { echo "нет файла копии: укажите путь"; exit 1; }
-    tmp=$(mktemp "$DD/.bk.XXXXXX")
-    open_copy "$FILE" "$tmp" || { rm -f "$tmp"; exit 1; }
-    echo "содержимое копии:"; tar tzf "$tmp" | sed 's/^/  /'
+    work=$(mktemp -d "$DD/.bk-restore.XXXXXX") || exit 1
+    pre_tmp=""
+    trap 'rm -rf -- "$work"; rm -f -- "${pre_tmp:-}"' EXIT
+    tmp=$work/input.tgz
+    open_copy "$FILE" "$tmp" || exit 1
+    listing=$(tar tzf "$tmp") && details=$(tar tvzf "$tmp") || exit 1
+    echo "содержимое копии:"; printf '%s\n' "$listing" | sed 's/^/  /'
     # в копии только обычные файлы с именами из набора: ссылка или путь «../» записали бы файл вне $DD
-    bad=$( { tar tvzf "$tmp" | awk 'substr($1,1,1) != "-"'; tar tzf "$tmp" | grep -vE '^((web|vps\.d)/)?[A-Za-z0-9._][A-Za-z0-9._-]*$'; tar tzf "$tmp" | grep -E '(^|/)\.\.?(/|$)'; } 2>/dev/null | head -n3)
-    if [ -n "$bad" ]; then rm -f "$tmp"; echo "копия отклонена: в ней не только файлы настроек:"; echo "$bad" | sed 's/^/  /'; exit 1; fi
-    if [ "$cmd" = verify ]; then rm -f "$tmp"; echo "копия читается, пароль верный"; exit 0; fi
-    mkdir -p "$BK"; pre=$BK/pre-restore-$(date +%Y%m%d-%H%M%S).tgz
-    # shellcheck disable=SC2046
-    ( cd "$DD" && tar czf "$pre" $(list_files | tr '\n' ' ') 2>/dev/null ); chmod 600 "$pre"
+    bad=$( { awk 'substr($1,1,1) != "-"' <<< "$details"; grep -vE '^((web|vps\.d)/)?[A-Za-z0-9._][A-Za-z0-9._-]*$' <<< "$listing"; grep -E '(^|/)\.\.?(/|$)' <<< "$listing"; } | head -n3)
+    if [ -z "$listing" ] || [ -n "$bad" ]; then echo "копия отклонена: в ней не только файлы настроек"; exit 1; fi
+    if [ "$cmd" = verify ]; then echo "копия читается, пароль верный"; exit 0; fi
+    stage=$work/files
+    mkdir "$stage" && tar xzf "$tmp" -C "$stage" || { echo "ошибка распаковки: настройки не изменены"; exit 1; }
+    mapfile -t members < <(sort -u <<< "$listing")
+    for member in "${members[@]}"; do
+      parent=$(dirname -- "$DD/$member")
+      if [ -L "$parent" ] || [ -L "$DD/$member" ] ||
+         { [ -e "$DD/$member" ] && [ ! -f "$DD/$member" ]; }; then
+        echo "неподходящий путь назначения: $member"
+        exit 1
+      fi
+      case "$member" in
+        *.conf|awg.env|telegram.env|hooks.env|ha.env|backup.env|vps.env)
+          chmod 600 -- "$stage/$member" || exit 1;;
+        awg|amneziawg-go) BINS=1;;
+      esac
+    done
+    # Сначала проверенная копия текущих настроек; до этого файлы установки не меняются.
+    mkdir -p "$BK" && chmod 700 "$BK" || exit 1
+    pre_tmp=$(mktemp "$BK/.pre-restore.XXXXXX") || exit 1
+    pre=$BK/pre-restore-$(date +%Y%m%d-%H%M%S)-${pre_tmp##*.}.tgz
+    if ! pack_copy "$pre_tmp" --files-from /dev/null || ! tar tzf "$pre_tmp" >/dev/null || ! mv -fT -- "$pre_tmp" "$pre"; then
+      echo "не удалось сохранить проверенную копию текущих настроек: восстановление отменено"
+      exit 1
+    fi
     echo "текущие настройки сохранены: $pre"
-    has_roles=no
-    tar tzf "$tmp" | grep -Fxq awg-roles && has_roles=yes
-    tar xzf "$tmp" -C "$DD" && rm -f "$tmp" || { rm -f "$tmp"; echo "ошибка распаковки"; exit 1; }
+    for member in "${members[@]}"; do
+      if ! mkdir -p -- "$(dirname -- "$DD/$member")" || ! mv -fT -- "$stage/$member" "$DD/$member"; then
+        echo "ошибка применения $member: восстановление могло выполниться частично; копия прежних настроек: $pre"
+        exit 1
+      fi
+    done
     # Старые копии не содержат перестановки ролей.
-    [ "$has_roles" = yes ] || rm -f -- "$DD/awg-roles"
-    chmod 600 "$DD"/*.conf "$DD/awg.env" "$DD/telegram.env" "$DD/hooks.env" "$DD/ha.env" "$DD/backup.env" "$DD/vps.env" 2>/dev/null
+    if ! grep -Fxq awg-roles <<< "$listing" && ! rm -f -- "$DD/awg-roles"; then
+      echo "не удалось убрать прежние роли туннелей; копия прежних настроек: $pre"
+      exit 1
+    fi
     echo "восстановлено в $DD. Дальше: $DD/install.sh --restore (вернёт службы и правила)"
     ;;
   *) sed -n '2,16p' "$0";;

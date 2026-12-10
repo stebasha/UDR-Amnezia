@@ -23,6 +23,18 @@ bash $COMP/failover.sh > $T/out.log 2>&1 &
 FP=$!
 sleep 3
 ck "старт на основном" '[ "$(active)" = awgmain ]'
+mkdir "$STUB/reject-route"
+touch "$STUB/reject-route/awgbackup"
+echo awgbackup > "$FORCEF"
+for _ in 1 2 3 4 5; do
+  grep -q 'переключение на awgbackup отклонено' "$DD/failover.log" && break
+  sleep 1
+done
+ck "отказ ядра сохраняет основной маршрут и не подтверждает переключение" '
+  grep -q "переключение на awgbackup отклонено" "$DD/failover.log" &&
+  [ "$(active)" = awgmain ] && grep -q "^default dev awgmain " "$STUB/rt-178" &&
+  ! grep -q "|force|" "$DD/events.log" && ! grep -q "default dev awgmain" "$STUB/routes-del.log" 2>/dev/null'
+rm -f "$FORCEF" "$STUB/reject-route/awgbackup"
 rm $STUB/up/awgmain
 sleep 6
 ck "падение основного → запасной" '[ "$(active)" = awgbackup ]'
@@ -32,10 +44,21 @@ touch $STUB/up/awgmain
 sleep 12
 ck "возврат на основной через RECOVER_SEC" '[ "$(active)" = awgmain ]'
 ck "в журнале есть ВОЗВРАТ" 'grep -q "ВОЗВРАТ на основной канал awgmain" $DD/failover.log'
-echo awgalt1 > $FORCEF
+touch "$STUB/reject-route/awgbackup"
+rm "$STUB/up/awgmain"
+for _ in $(seq 40); do
+  [ "$(active)" = awgalt1 ] && break
+  sleep 0.25
+done
+ck "при отказе маршрута на здоровый запасной выбирается следующий туннель" '
+  [ "$(active)" = awgalt1 ] && grep -q "^default dev awgalt1 " "$STUB/rt-178" &&
+  grep "|switch|" "$DD/events.log" | tail -1 | grep -q "awgalt1"'
+rm -f "$STUB/reject-route/awgbackup"
+echo awgbackup > "$FORCEF"
 sleep 3
-ck "ручное переключение на awgalt1" '[ "$(active)" = awgalt1 ]'
-ck "состояние FORCED=awgalt1" '. $T/state; [ "$FORCED" = awgalt1 ]'
+ck "ручное переключение на awgbackup" '[ "$(active)" = awgbackup ]'
+ck "состояние FORCED=awgbackup" '. $T/state; [ "$FORCED" = awgbackup ]'
+touch "$STUB/up/awgmain"
 rm -f $FORCEF
 sleep 3
 ck "авто-режим снят" '. $T/state; [ -z "$FORCED" ]'
@@ -59,6 +82,8 @@ ck "остановка: blackhole остаётся (kill switch на время 
 ck "при переключении сброшен conntrack прежнего туннеля" 'grep -q -- "-D -q 10.9.0." $STUB/conntrack.log'
 bash "$COMP/failover.sh" cleanup all
 ck "cleanup all убирает и blackhole" 'grep -q "blackhole" $STUB/routes-del.log'
+ck "cleanup all ограничивает удаление правила своей меткой, таблицей и приоритетом" '
+  grep -Fxq "ip -4 rule del fwmark 0x6a0000/0x7e0000 lookup 178 priority 32504 proto 99" "$STUB/ip.log"'
 
 # ---- дополнительный маршрут (#22): своя таблица, своё состояние и ручной выбор; чужой активный туннель не сбрасывается
 mkdir -p $DD/route.d
@@ -98,6 +123,19 @@ ck "IPv6: у awgmain нет IPv6 — unreachable, IPv6-маршрута на н�
 ck "IPv6: NAT66 на туннелях" 'grep -q -- "-t nat -I POSTROUTING -o awgbackup -j MASQUERADE" $STUB/ip6tables.log'
 echo awgbackup > $T/v6f; sleep 3
 ck "IPv6: на awgbackup (есть IPv6) — маршрут IPv6 через туннель" 'grep -q "route replace default dev awgbackup metric 5 table 178" $STUB/routes6.log'
+mkdir "$STUB/reject-route6"
+touch "$STUB/v6/awgmain" "$STUB/reject-route6/awgmain"
+: > "$STUB/routes6.log"
+echo awgmain > "$T/v6f"
+for _ in $(seq 24); do
+  grep -q "переключение на awgmain отклонено" "$DD/failover.log" && break
+  sleep 0.25
+done
+ck "при отказе записи IPv6-маршрута прежний IPv6-маршрут не удаляется" '
+  grep -q "переключение на awgmain отклонено" "$DD/failover.log" &&
+  grep -q "^ACTIVE=awgbackup$" "$T/v6s" && grep -q "^default dev awgbackup " "$STUB/rt6-178" &&
+  ! grep -Fq -- "-6 route del default dev awgbackup" "$STUB/routes6.log"'
+rm -f "$STUB/v6/awgmain" "$STUB/reject-route6/awgmain" "$T/v6f"
 kill -TERM $VP; wait $VP 2>/dev/null
 sed -i '/^LEAK_V6=/d' $DD/awg.env; printf 'rule 32504: from all fwmark 0x6a0000/0x7e0000 lookup 178 proto 99\n' > $STUB/rule6
 STATEF=$T/v6s bash $COMP/failover.sh > $T/v6b.log 2>&1 &
