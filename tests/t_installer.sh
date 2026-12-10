@@ -5,7 +5,8 @@ H=$(cd "$(dirname "$0")" && pwd)
 INST=${1:-$H/../install.sh}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export DD=$T/dd SYSD=$T/sys BOOT_D=$T/boot WORK=$T/work NO_COLOR=1 AWG_LIB=1 BASHRC=$T/bashrc AWG_BINDIR=$T/bin
-mkdir -p "$DD" "$SYSD" "$AWG_BINDIR"
+export AWG_RUN=$T/run
+mkdir -p "$DD" "$SYSD" "$AWG_BINDIR" "$AWG_RUN"
 echo "чужой файл" > "$AWG_BINDIR/awgs"
 export PATH="$H/stubs3:$PATH"
 pass=0; fail=0
@@ -13,6 +14,47 @@ t(){ if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1));
 # shellcheck disable=SC1090
 . "$INST"
 id(){ [ "$1" = -u ] && echo 0 || command id "$@"; }
+
+# --- изоляция запусков и область действия очистки старых правил
+(
+  WORK=; TMPDIR=$T; export TMPDIR
+  trap cleanup_on_exit EXIT
+  open_tty(){ :; }
+  need_root(){ :; }
+  do_update(){ printf '%s\n' "$WORK"; }
+  main --update
+) >"$T/work-path1" &
+first=$!
+(
+  WORK=; TMPDIR=$T; export TMPDIR
+  trap cleanup_on_exit EXIT
+  open_tty(){ :; }
+  need_root(){ :; }
+  do_update(){ printf '%s\n' "$WORK"; }
+  main --update
+) >"$T/work-path2" &
+second=$!
+wait "$first"; first_rc=$?
+wait "$second"; second_rc=$?
+t "параллельные запуски получают свои временные каталоги и удаляют их" '
+  [ "$first_rc" = 0 ] && [ "$second_rc" = 0 ] && [ -s "$T/work-path1" ] && [ -s "$T/work-path2" ] &&
+  ! cmp -s "$T/work-path1" "$T/work-path2" &&
+  [ ! -e "$(cat "$T/work-path1")" ] && [ ! -e "$(cat "$T/work-path2")" ]'
+(
+  yn(){ :; }
+  iptables(){ return 1; }
+  ip(){
+    case "$*" in
+      '-4 rule show'|'rule show') printf '90:\tfrom all lookup 300\n90:\tfrom 192.0.2.0/24 lookup 333\n';;
+      *'rule del'*|*'route flush'*) printf '%s\n' "$*" >>"$T/legacy-ip"; return 1;;
+      *) return 1;;
+    esac
+  }
+  legacy_check >/dev/null 2>&1
+)
+t "очистка legacy ограничивает удаление правил таблицей 300 и сохраняет маршруты" '
+  grep -Fxq -- "-4 rule del priority 90 lookup 300" "$T/legacy-ip" &&
+  ! grep -Evq -- "^-4 rule del priority (85|90|100) lookup 300$" "$T/legacy-ip"'
 
 # --- установка файлов из набора (папка репозитория)
 KIT=$(cd "$H/.." && pwd)
@@ -110,6 +152,15 @@ t "манифест включает панель" 'grep -q " web/panel.py$" "$D
 echo "свои пользователи" > "$DD/web/users.json"
 install_files >/dev/null 2>&1
 t "обновление не трогает пользователей панели" 'grep -q "свои пользователи" "$DD/web/users.json"'
+(
+  get_kit(){ touch "$T/update-started"; }
+  flock -n 8 || exit 2
+  do_update >"$T/update-lock-error" 2>&1
+) 8>"$AWG_RUN/awg-update.lock"
+update_rc=$?
+t "конкурентное обновление останавливается до загрузки" '
+  [ "$update_rc" = 1 ] && [ ! -e "$T/update-started" ] &&
+  grep -q "Не удалось получить блокировку обновления" "$T/update-lock-error"'
 (
   get_kit(){ :; }
   install_files(){ touch "$T/update-wrote"; }

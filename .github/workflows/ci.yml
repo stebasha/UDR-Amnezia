@@ -15,10 +15,10 @@ jobs:
         run: |
           shellcheck --version
           shellcheck -S warning install.sh awg/*.sh server/*.sh tests/*.sh
-      - name: Тесты на заглушках (без роутера)
-        run: bash tests/run.sh
       - name: Переключение PBR в отдельном network namespace
         run: sudo unshare --net bash tests/t_netns.sh
+      - name: Тесты на заглушках (без роутера)
+        run: bash tests/run.sh
       - name: Контрольная сумма install.sh для --self-update
         run: |
           [ "$(cut -d' ' -f1 install.sh.sha256)" = "$(sha256sum install.sh | cut -d' ' -f1)" ] || {

@@ -56,7 +56,7 @@ DD=${DD:-/data/awg}
 SYSD=${SYSD:-/etc/systemd/system}
 BOOT_D=${BOOT_D:-/data/on_boot.d}
 BASHRC=${BASHRC:-/root/.bashrc}
-WORK=${WORK:-/tmp/awg-install}
+WORK=${WORK:-}
 ILOG=$DD/install.log
 MAIN=awgmain
 BACKUP_NAME=awgbackup
@@ -192,7 +192,7 @@ svc_active(){ systemctl is-active --quiet "$1" 2>/dev/null; }
 cleanup_on_exit(){
   [ -n "$SIM_SET" ] && rm -f /tmp/awg-sim-down
   [ -n "$VPS_IP" ] && ssh -O exit -o "ControlPath=/tmp/awg-ssh-%r@%h:%p" -p "${VPS_SSHPORT:-22}" "${VPS_USER:-root}@$VPS_IP" >/dev/null 2>&1
-  rm -rf "$WORK" 2>/dev/null
+  [ -z "$WORK" ] || rm -rf -- "$WORK" 2>/dev/null
 }
 on_int(){
   say; warn "Прервано пользователем."
@@ -259,16 +259,21 @@ legacy_check(){
       ip link del wgbackup 2>/dev/null; ok "wgbackup убран"
     fi
   fi
-  local u
+  local u p
   for u in awg-backup wg-quick@wgbackup; do
     if systemctl list-unit-files 2>/dev/null | grep -q "^$u"; then
       found=1; warn "найдена старая служба $u"
       yn "Отключить и удалить?" Y && { systemctl disable --now "$u" 2>/dev/null; rm -f "$SYSD/$u.service"; systemctl daemon-reload; ok "$u убрана"; }
     fi
   done
-  if ip rule show | awk -F: '$1==85||$1==90||$1==100' | grep -q 'lookup 300'; then
+  if ip -4 rule show | grep -qE '^(85|90|100):.*[[:space:]]lookup 300([[:space:]]|$)'; then
     found=1; warn "найдены тестовые правила ip rule (приоритет 85/90/100 → таблица 300)"
-    yn "Удалить?" Y && { for p in 85 90 100; do while ip rule del priority $p 2>/dev/null; do :; done; done; ip route flush table 300 2>/dev/null; ok "удалены"; }
+    if yn "Удалить правила, ведущие в таблицу 300?" Y; then
+      for p in 85 90 100; do
+        while ip -4 rule del priority "$p" lookup 300 2>/dev/null; do :; done
+      done
+      # Другие приоритеты могут всё ещё ссылаться на эту таблицу.
+    fi
   fi
   if iptables -S OUTPUT 2>/dev/null | grep -qE -- '-o wgclt[0-9]+ -p icmp -j DROP'; then
     found=1; warn "в OUTPUT остался тестовый DROP для icmp"
@@ -1784,7 +1789,11 @@ summary(){
 }
 
 # ============================================================ меню =========
-do_update(){
+do_update(){ (
+  if ! { exec 9>"${AWG_RUN:-/run}/awg-update.lock"; } 2>/dev/null || ! flock -n 9; then
+    err "Не удалось получить блокировку обновления."
+    return 1
+  fi
   get_kit
   title "Обновление скриптов"
   [ -f "$DD/VERSION" ] && info "сейчас: $(cat "$DD/VERSION"), будет: $(cat "$KIT/VERSION" 2>/dev/null || echo ?)"
@@ -1828,7 +1837,7 @@ do_update(){
   fi
   [ -x "$DD/audit.sh" ] && "$DD/audit.sh" | tail -n 3
   hint "Новые возможности (защита от утечек, awg-self, домены, бот, метрики, MTU…) включаются в меню: Компоненты."
-}
+); }
 do_restore(){
   title "Восстановление после обновления прошивки"
   [ -x "$DD/awg-restore.sh" ] || die "нет $DD/awg-restore.sh — установка не найдена"
@@ -2050,6 +2059,10 @@ main(){
   done
   set -- "${ARGS[@]}"
   [ -n "${CHANNEL_SET:-}" ] && [ $# -eq 0 ] && set -- --update     # install.sh --channel beta — сменить канал и обновиться
+  case "${1:-}" in
+    ""|--update|--web|--self-update|--bins-update|--rotate-keys|--harden-vps)
+      [ -n "$WORK" ] || WORK=$(mktemp -d "${TMPDIR:-/tmp}/awg-install.XXXXXX") || die "не удалось создать рабочую папку";;
+  esac
   case "${1:-}" in --status|--help|-h|--verify|--dry-run|--plan|--selftest|--bins-check) ;; *) open_tty;; esac
   case "${1:-}" in
     --update)       need_root; do_update;;
