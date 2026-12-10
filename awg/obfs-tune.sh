@@ -258,16 +258,27 @@ case "$cmd" in
     case "$MODE" in server) WHO="роутер и VPS $VID";; xui) WHO="роутер и сервер 3x-ui";; *) WHO="только роутер, сервер не меняется";; esac
     say "· подбор обфускации $T ($WHO): текущий набор и ещё $N"
     event "подбор обфускации $T: начат ($MODE, наборов $N)"
-    cp -p "$CF" "$CF.pre-tune"
+    [ ! -e "$CF.pre-tune" ] || die "сначала проверьте копию с предыдущей попытки: $CF.pre-tune"
+    cp -p "$CF" "$CF.pre-tune" || die "не удалось сохранить исходный конфиг"
     # прерванный подбор (остановка службы, срок задачи, Ctrl+C) не оставляет туннель на пробном наборе
+    restore_config(){
+      case "$MODE" in
+        server) apply_server "$T" "$VID" "$BASE" --restore-trial;;
+        xui) apply_xui "$T" "$BASE" --trial --restore-trial;;
+        *) cat "$CF.pre-tune" > "$CF" && up_tun "$T";;
+      esac
+    }
     restore_base(){
       trap - EXIT INT TERM
       [ -f "$CF.pre-tune" ] || return 0
       say "· подбор прерван: возвращаю исходный набор"
-      if [ "$MODE" = server ]; then apply_server "$T" "$VID" "$BASE" >/dev/null 2>&1 || true
-      elif [ "$MODE" = xui ]; then apply_xui "$T" "$BASE" --trial >/dev/null 2>&1 || true
-      else cat "$CF.pre-tune" > "$CF"; up_tun "$T"; fi
-      rm -f "$CF.pre-tune" "$RES.new"; event "подбор обфускации $T: прерван, исходный набор возвращён"
+      rm -f "$RES.new"
+      if restore_config; then
+        rm -f "$CF.pre-tune"; event "подбор обфускации $T: прерван, исходный набор возвращён"
+      else
+        event "подбор обфускации $T: прерван, восстановление не подтверждено ($CF.pre-tune)"
+        say "▲ восстановление не подтверждено: копия конфига $CF.pre-tune"
+      fi
     }
     trap 'restore_base; exit 1' INT TERM
     trap 'restore_base' EXIT
@@ -293,9 +304,12 @@ case "$cmd" in
       say "    → $( [ "$M_OK" = 1 ] && echo "работает: handshake за $M_HS с, потери $M_LOSS%, задержка $M_RTT мс, скорость $M_MBPS Мбит/с, оценка $M_SCORE" || echo "не работает")"
     done
     say "· возвращаю исходный набор"
-    if [ "$MODE" = server ]; then apply_server "$T" "$VID" "$BASE" >/dev/null || say "▲ исходный набор на VPS не подтвердился: смотрите «Свой VPS → Журнал»"
-    elif [ "$MODE" = xui ]; then apply_xui "$T" "$BASE" --trial >/dev/null || say "▲ исходный набор в 3x-ui не подтвердился: проверьте подключение в 3x-ui («Туннели → 3x-ui → Обновить из 3x-ui»)"
-    else cat "$CF.pre-tune" > "$CF"; up_tun "$T"; fi
+    if ! restore_config; then
+      trap - EXIT INT TERM
+      rm -f "$RES.new"
+      event "подбор обфускации $T: восстановление не подтверждено ($CF.pre-tune)"
+      die "восстановление не подтверждено: копия конфига $CF.pre-tune"
+    fi
     rm -f "$CF.pre-tune"; trap - EXIT INT TERM
     mv -f "$RES.new" "$RES"; chmod 600 "$RES"
     best=$(awk -F'\t' '!/^#/ && $2==1 {print $7"\t"$1"\t"$8}' "$RES" | sort -s -t"$(printf '\t')" -k1,1nr | head -n1)
@@ -309,6 +323,10 @@ case "$cmd" in
     exec 8>"${AWG_RUN:-/run}/awg-tune.lock"; command -v flock >/dev/null && { flock -n 8 || die "подбор уже идёт"; }
     n=${1:-}; [[ $n =~ ^[0-9]+$ ]] || die "номер набора из последнего подбора"
     [ -s "$RES" ] || die "подбора ещё не было"
+    if [ -n "${2:-}" ]; then
+      actual=$(sha256sum < "$RES") || die "не удалось прочитать результаты подбора"
+      [ "${actual%% *}" = "$2" ] || die "результаты подбора обновились: проверьте новый набор"
+    fi
     IFS=$'\t' read -r _ T MODE _ VID < <(head -n1 "$RES" | sed 's/^# //; s/^/x\t/')
     P=$(awk -F'\t' -v n="$n" '!/^#/ && $1==n {print $8}' "$RES"); ok=$(awk -F'\t' -v n="$n" '!/^#/ && $1==n {print $2}' "$RES")
     [ -n "$P" ] || die "в последнем подборе нет набора $n"
@@ -320,6 +338,7 @@ case "$cmd" in
     elif [ "$MODE" = xui ]; then
       apply_xui "$T" "$P" || die "набор $n не заработал — обе стороны возвращены"
     else
+      [ ! -e "$CF.pre-tune" ] || die "сначала проверьте копию с предыдущей попытки: $CF.pre-tune"
       cp -p "$CF" "$CF.pre-tune"; set_params "$CF" "$P"; t0=$(date +%s); up_tun "$T"; TUNE_SPEED=no measure "$T" "$t0"
       if [ "$M_OK" != 1 ]; then cat "$CF.pre-tune" > "$CF"; rm -f "$CF.pre-tune"; up_tun "$T"; die "набор $n сейчас не заработал — возвращён прежний"; fi
       rm -f "$CF.pre-tune"

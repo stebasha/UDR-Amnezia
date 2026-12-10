@@ -346,6 +346,7 @@ def api_tool(h, d):
         return {"job": JOBS.start(k, lambda: speed_steps(lst, mb), 600)}
     if k == "mtu-apply":
         t = get_tunnel(str(d.get("name", "")))
+        wg_only(t)
         h.act("tool", {k: t})
         return {"job": JOBS.start(k, [os.path.join(DD, "mtu.sh"), t, "--apply"], 300)}
     if k not in TOOLS:

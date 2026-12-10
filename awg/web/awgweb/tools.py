@@ -59,7 +59,8 @@ def tune_running():
 
 def tune_results():
     head, rows = {}, []
-    for line in read_file(TUNE_RES).splitlines():
+    text = read_file(TUNE_RES)
+    for line in text.splitlines():
         p = line.split("\t")
         if line.startswith("# ") and len(p) >= 3:
             head = {"tunnel": p[0][2:], "mode": p[1], "ts": int(p[2]) if p[2].isdigit() else 0, "vps": p[3] if len(p) > 3 else ""}
@@ -70,6 +71,8 @@ def tune_results():
             except ValueError:
                 continue
     best = max((r for r in rows if r["ok"]), key=lambda r: (r["score"], -r["n"]), default=None)
+    if head:
+        head["id"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return head, rows, best["n"] if best else None
 
 
@@ -151,12 +154,14 @@ def api_tune_apply(h, d):
         n = int(d.get("n"))
     except (TypeError, ValueError):
         raise ValueError("номер набора")
-    return tune_apply(h, n)
+    return tune_apply(h, n, expected=d.get("result"))
 
 
-def tune_apply(h, n):
+def tune_apply(h, n, expected=None):
     """То же без пароля — для кнопки бота (#36): администратор Telegram подтверждает сам."""
     head, rows, best = tune_results()
+    if expected is not None and head.get("id") != expected:
+        raise ApiError(409, "результаты подбора обновились: проверьте новый набор")
     r = next((x for x in rows if x["n"] == n), None)
     if not head or not r:
         raise ValueError("в последнем подборе нет такого набора")
@@ -176,7 +181,7 @@ def tune_apply(h, n):
     write_secure(TUNE_LOG, "%s обфускация %s: ставлю набор %d (%s)\n" % (time.strftime("%F %T"), t, n, h.user), 0o600)
     rc, out = run(["systemd-run", "--unit=awg-tune", "--collect", "--quiet", "--setenv=DD=" + DD, "-p", "StandardOutput=append:" + TUNE_LOG,
                    "-p", "StandardError=append:" + TUNE_LOG, "/bin/bash", "-c", '"$0" "$@"; rc=$?; echo "[код $rc]"; exit $rc',
-                   os.path.join(DD, "obfs-tune.sh"), "apply", str(n)], timeout=20)
+                   os.path.join(DD, "obfs-tune.sh"), "apply", str(n), head["id"]], timeout=20)
     if rc != 0:
         raise ValueError("не удалось запустить: " + out.strip()[:300])
     h.act("tune-apply", {"tunnel": t, "n": n})
@@ -439,9 +444,9 @@ def autotune_tick():
             base = next((r for r in rows if r["n"] == 0), None)
             b = next((r for r in rows if r["n"] == best), None) if best is not None else None
             if b and b["n"] != 0:
-                st["offer"] = {"tunnel": run_["tunnel"], "n": b["n"], "ts": t0}
+                st["offer"] = {"tunnel": run_["tunnel"], "n": b["n"], "ts": t0, "result": head["id"]}
                 out.append({"kind": "offer", "tunnel": run_["tunnel"], "n": b["n"], "params": b["params"], "score": b["score"],
-                            "base_ok": bool(base and base["ok"]), "base_score": base["score"] if base else 0,
+                            "token": head["id"][:16], "base_ok": bool(base and base["ok"]), "base_score": base["score"] if base else 0,
                             "loss": b["loss"], "rtt": b["rtt"], "mbps": b["mbps"]})
             else:
                 out.append({"kind": "none", "tunnel": run_["tunnel"], "base_ok": bool(base and base["ok"])})
@@ -450,7 +455,7 @@ def autotune_tick():
         return out
     act = active_tunnels()
     for t in tunnels(e):
-        if t in act or not link_exists(t):
+        if t in act or is_xray(t) or not link_exists(t):
             bad.pop(t, None)
             continue
         hs = hs_age(t)
@@ -479,14 +484,14 @@ def autotune_tick():
     return out
 
 
-def autotune_apply(h, t, n):
+def autotune_apply(h, t, n, token):
     """Кнопка «Применить» из сообщения бота: только тот набор, что предлагался, и только пока результаты те же."""
     st = autotune_state()
     o = st.get("offer") or {}
-    head, rows, best = tune_results()
-    if o.get("tunnel") != t or o.get("n") != n or head.get("tunnel") != t:
+    result = o.get("result") or ""
+    if not result or token != result[:16] or o.get("tunnel") != t or o.get("n") != n:
         raise ValueError("предложение устарело: после него был другой подбор. Откройте «Инструменты → Подбор параметров обфускации»")
-    res = tune_apply(h, n)
+    res = tune_apply(h, n, expected=result)
     st["offer"] = None
     write_secure(AUTOTUNE_F, json.dumps(st), 0o600)
     return res

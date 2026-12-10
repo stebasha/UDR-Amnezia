@@ -1,7 +1,27 @@
   // автоподбор обфускации (#33): перебор наборов, проверка, оценка; «Применить» — только по кнопке
   function tuneCard() {
     const box = el('div', { class: 'stack' }, el('div', { class: 'muted small' }, T('Загрузка…')));
-    let polling = false;
+    let polling = false, confirming = false;
+    async function tuneAction(trigger, title, details, submit, finished) {
+      if (confirming || polling) return;
+      confirming = true;
+      const buttons = Array.from(box.querySelectorAll('button[data-tune-action]:enabled'));
+      buttons.forEach((b) => { b.disabled = true; });
+      try {
+        const pw = await promptPw(title, details);
+        if (pw === null || !box.isConnected) return;
+        const result = await submit(pw);
+        (result.ok ? ok : err)(TM(result.msg));
+        if (box.isConnected) await finished(result);
+      } catch (e) {
+        err(e);
+        if (e.status === 409 && box.isConnected) await load();
+      } finally {
+        confirming = false;
+        if (!polling) buttons.forEach((b) => { b.disabled = false; });
+        if (trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
+      }
+    }
     const load = async () => {
       let r;
       try { r = await api('/api/tune'); } catch (e) { replace(box, el('div', { class: 'alert crit' }, icon('alert'), el('div', null, String(e.message || e)))); return; }
@@ -20,11 +40,16 @@
       sel.addEventListener('change', fillMode); fillMode();
       const log = el('div', { class: 'out' + (r.log ? '' : ' hidden') });
       if (r.log) paint(log, r.log);
-      const go = el('button', { class: 'btn primary', disabled: r.running }, icon('activity', 'sm'), r.running ? T('Подбор идёт…') : T('Подобрать'));
-      go.addEventListener('click', async () => {
-        const pw = await promptPw(T('Подобрать параметры для ') + sel.value + '?', T('Туннель по очереди пробует наборы: на время подбора связь через него может прерываться, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'));
-        if (pw == null) return;
-        try { ok(TM((await api('/api/tune/run', { tunnel: sel.value, mode: mode.value, count: cnt.value.trim(), active: act.checked, current: pw })).msg)); follow(); } catch (e) { err(e); }
+      const go = el('button', { class: 'btn primary', 'data-tune-action': '', disabled: r.running || !r.tunnels.length },
+        icon('activity', 'sm'), r.running ? T('Подбор идёт…') : T('Подобрать'));
+      go.addEventListener('click', () => {
+        const payload = { tunnel: sel.value, mode: mode.value, count: cnt.value.trim(), active: act.checked };
+        if (!payload.tunnel) return;
+        tuneAction(go, T('Подобрать параметры для ') + payload.tunnel + '?',
+          T('Туннель по очереди пробует наборы: на время подбора связь через него может прерываться, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'),
+          (current) => api('/api/tune/run', { ...payload, current }), (result) => {
+            if (result.ok) { replace(go, icon('activity', 'sm'), T('Подбор идёт…')); follow(); }
+          });
       });
       const rows = r.rows.map((x) => el('tr', { class: x.n === r.best ? 'hl' : '' },
         el('td', { class: 'mono' }, x.n === 0 ? T('сейчас') : '№' + x.n),
@@ -32,10 +57,11 @@
         el('td', { class: 'mono small' }, x.ok ? x.loss + '% · ' + x.rtt + T(' мс · ') + x.mbps + T(' Мбит/с') : '—'),
         el('td', null, el('b', null, String(x.score)), x.n === r.best ? el('span', { class: 'badge ok' }, T('лучший')) : null),
         el('td', { class: 'mono small' }, x.params),
-        el('td', { class: 'r' }, x.ok && x.n !== 0 ? el('button', { class: 'btn sm' + (x.n === r.best ? ' primary' : ''), disabled: r.running, onclick: async () => {
-          const pw = await promptPw(T('Поставить набор №') + x.n + T(' на ') + r.head.tunnel + '?', r.head.mode === 'server' ? T('Параметры поменяются на VPS и роутере одновременно; не заработает — обе стороны вернутся.') : r.head.mode === 'xui' ? T('Параметры поменяются в 3x-ui и на роутере одновременно; не заработает — обе стороны вернутся.') : T('Меняется только конфиг роутера (прежний — в «Истории» туннеля).'));
-          if (pw == null) return;
-          try { const y = await api('/api/tune/apply', { n: x.n, current: pw }); (y.ok ? ok : err)(TM(y.msg)); if (y.job) follow(); else load(); } catch (e) { err(e); }
+        el('td', { class: 'r' }, x.ok && x.n !== 0 ? el('button', { class: 'btn sm' + (x.n === r.best ? ' primary' : ''), 'data-tune-action': '', disabled: r.running, onclick: (e) => {
+          tuneAction(e.currentTarget, T('Поставить набор №') + x.n + T(' на ') + r.head.tunnel + '?',
+            r.head.mode === 'server' ? T('Параметры поменяются на VPS и роутере одновременно; не заработает — обе стороны вернутся.') : r.head.mode === 'xui' ? T('Параметры поменяются в 3x-ui и на роутере одновременно; не заработает — обе стороны вернутся.') : T('Меняется только конфиг роутера (прежний — в «Истории» туннеля).'),
+            (current) => api('/api/tune/apply', { n: x.n, result: r.head.id, current }),
+            (result) => { if (result.job) follow(); else return load(); });
         } }, T('Применить')) : null)));
       replace(box,
         el('p', { class: 'muted small' }, T('Если провайдер начал узнавать или замедлять AmneziaWG: роутер перебирает наборы параметров обфускации, проверяет каждый (handshake, интернет, потери, задержка, скорость) и ставит оценку. «Только роутер» меняет параметры мусорных пакетов, которые сервер не сверяет, — подходит и для туннеля провайдера, и для 3x-ui. «Роутер и свой VPS» меняет и S1, S2, H1–H4 на вашем сервере.')),
@@ -83,8 +109,9 @@
     async function follow() {
       if (polling) return;
       polling = true;
-      for (let i = 0; i < 600; i++) {
+      for (let i = 0; i < 600 && box.isConnected; i++) {
         await new Promise((ok2) => setTimeout(ok2, 3000));
+        if (!box.isConnected) break;
         let x;
         try { x = await api('/api/tune'); } catch (e) { continue; }
         if (!x.running) break;
@@ -92,7 +119,7 @@
         if (lg) { lg.classList.remove('hidden'); paint(lg, x.log); lg.scrollTop = lg.scrollHeight; }
       }
       polling = false;
-      load();
+      if (box.isConnected) load();
     }
     load();
     return card(T('Подбор параметров обфускации'), box, { icon: 'shield' });

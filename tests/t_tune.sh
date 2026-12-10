@@ -65,6 +65,7 @@ ck "client: в конце исходный конфиг на месте, сер�
 ck "client: S1/S2/H не менялись ни в одном наборе" '! awk -F"\t" "!/^#/ {print \$8}" $DD/tune.tsv | grep -q -E "S1|H1"'
 ck "события" 'grep -q "|tune|подбор обфускации awgbackup: начат" $DD/events.log && grep -q "лучший №6" $DD/events.log'
 ck "apply: нерабочий набор не ставится" '! "$TN" apply 5 > $T/o && grep -q "не заработал" $T/o && cmp -s $DD/backup.conf $T/bk0'
+ck "apply: отложенная задача отклоняет заменённые результаты" '! "$TN" apply 1 0000 > $T/o && grep -q "результаты подбора обновились" $T/o && cmp -s $DD/backup.conf $T/bk0'
 "$TN" apply 1 > $T/o 2>&1
 ck "apply 1: Jc/Jmin/Jmax набора на роутере, туннель работает" '[ $? = 0 ] && grep -q "^Jc = 3" $DD/backup.conf && grep -q "^Jmax = 50" $DD/backup.conf && grep -q "^S1 = 30" $DD/backup.conf'
 cp $T/bk0 $DD/backup.conf; "$DD/up.sh" awgbackup

@@ -652,11 +652,12 @@ def on_callback(q):
     elif k == "auto":
         r2 = P.api_tunnel_auto(Act(chat), {})
         edit(chat, mid, "🤖 " + esc(r2["msg"]), [[("🔀 Каналы", "m:tun"), ("🏠 Меню", "m:main")]])
-    elif k == "tap" and arg.count(":") == 1:
-        t, _, n = arg.partition(":")
+    elif k == "tap" and arg.count(":") in (1, 2):
+        t, _, tail = arg.partition(":")
+        n, _, token = tail.partition(":")
         edit(chat, mid, "⏳ Ставлю набор №%s на %s…" % (esc(n), esc(t)))
         try:
-            r2 = P.autotune_apply(Act(chat), t, int(n) if n.isdigit() else -1)
+            r2 = P.autotune_apply(Act(chat), t, int(n) if n.isdigit() else -1, token)
             edit(chat, mid, ("✅ " if r2.get("ok") else "⚠️ ") + esc(r2.get("msg", "")), [[("⬅️ " + t, "t:" + t), ("🏠 Меню", "m:main")]])
         except Exception as ex:
             edit(chat, mid, "⚠️ " + esc(ex), [[("🏠 Меню", "m:main")]])
@@ -844,7 +845,7 @@ def autotune_msgs():
                       " (у текущего %s)" % m["base_score"] if m["base_ok"] else ""))
             for c in C["admins"]:
                 send(c, txt + "\n\n«Применить» — конфиг меняется через историю с проверкой handshake и откатом.",
-                     [[("✅ Применить №%d" % m["n"], "tap:%s:%d" % (m["tunnel"], m["n"])), ("✖️ Не сейчас", "m:main")]])
+                     [[("✅ Применить №%d" % m["n"], "tap:%s:%d:%s" % (m["tunnel"], m["n"], m["token"])), ("✖️ Не сейчас", "m:main")]])
             for c in C["viewers"]:
                 send(c, txt)
         else:

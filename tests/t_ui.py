@@ -158,6 +158,49 @@ def main():
                 expect(page.get_by_role("heading", name="Качество за 24 часа")).to_be_visible()
             step("форма списков", lists_form)
 
+            def tuning_confirmation():
+                held = []
+                page.route("**/api/tune/run", lambda route: held.append(route))
+                try:
+                    page.goto(URL + "#/tools")
+                    go = page.get_by_role("button", name="Подобрать", exact=True)
+                    go.evaluate("(b) => { b.dispatchEvent(new Event('click')); b.dispatchEvent(new Event('click')); }")
+                    expect(page.get_by_role("dialog")).to_have_count(1)
+                    dlg = page.get_by_role("dialog")
+                    dlg.locator("input[type=password]").fill(PW)
+                    with page.expect_request("**/api/tune/run"):
+                        dlg.get_by_role("button", name="Подтвердить").click()
+                    expect(dlg).to_have_count(0)
+                    expect(go).to_be_disabled()
+                    go.evaluate("(b) => b.dispatchEvent(new Event('click'))")
+                    expect(page.get_by_role("dialog")).to_have_count(0)
+                    check("подбор: одно подтверждение отправляет один запрос", len(held) == 1, len(held))
+                    held[0].fulfill(status=403, json={"error": "текущий пароль неверен"})
+                    expect(page.locator(".toast").last).to_contain_text("пароль неверен")
+                    expect(go).to_be_enabled()
+                    go.click()
+                    expect(page.get_by_role("dialog")).to_have_count(1)
+                    page.keyboard.press("Escape")
+                    expect(go).to_be_focused()
+                finally:
+                    page.unroute("**/api/tune/run")
+            step("однократное подтверждение подбора", tuning_confirmation)
+
+            def tunnel_mtu():
+                page.goto(URL + "#/tunnels")
+                page.route("**/api/tunnel/test", lambda route: route.fulfill(json={
+                    "ok": True, "handshake": 2, "https": [], "dns": False, "ip": "", "mtu": "unverified", "mtu_value": 1420,
+                }))
+                try:
+                    page.get_by_role("button", name="Тест", exact=True).first.click()
+                    dlg = page.get_by_role("dialog")
+                    expect(dlg.get_by_text("MTU 1420", exact=True)).to_be_visible()
+                    expect(dlg.get_by_text("нет ответов ICMP, MTU проверить не удалось")).to_be_visible()
+                    page.keyboard.press("Escape")
+                finally:
+                    page.unroute("**/api/tunnel/test")
+            step("диагностика MTU при фильтрации ICMP", tunnel_mtu)
+
             def editor():
                 page.goto(URL + "#/tunnels")
                 page.get_by_role("button", name="Настроить").first.click()

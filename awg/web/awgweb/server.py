@@ -540,7 +540,7 @@ def cli():
                 signal.signal(signal.SIGTERM, stop_recovery)
                 ok, msg = xui_obfs_recover(a[1], a[2])
             else:
-                ok, msg = xui_obfs_set(a[1], a[2], trial="--trial" in a)
+                ok, msg = xui_obfs_set(a[1], a[2], trial="--trial" in a, restore_trial="--trial" in a and "--restore-trial" in a)
         except (ValueError, OSError, TunnelBusy) as ex:
             print("ОШИБКА: %s" % ex)
             sys.exit(2)

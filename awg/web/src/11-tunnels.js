@@ -172,7 +172,12 @@
     const body = el('div', null, el('div', { class: 'row' }, el('span', { class: 'spinner sm' }), T('Проверяю ') + t.name + T(': HTTPS к трём адресам, DNS через туннель, внешний IP, MTU… (до 30 с)')));
     modal(T('Тест ') + (t.label || t.name), body, []);
     api('/api/tunnel/test', { name: t.name }).then((r) => {
-      const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good ? 'ok' : 'crit') }), name, el('span', { class: 'v' }, val));
+      const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good === null ? 'warn' : good ? 'ok' : 'crit') }), name, el('span', { class: 'v' }, val));
+      const mtuText = {
+        ok: T('проходит'), fail: T('путь сообщает о слишком большом размере пакета'),
+        limited: T('малые пакеты отвечают, полный размер не подтверждён'),
+        unverified: T('нет ответов ICMP, MTU проверить не удалось'),
+      };
       replace(body,
         el('div', { class: 'alert ' + (r.ok ? 'ok' : 'crit') }, icon(r.ok ? 'okc' : 'alert'), el('div', null, r.ok ? T('Канал работает') : T('Канал не пропускает трафик'))),
         el('div', { class: 'spacer' }),
@@ -181,7 +186,7 @@
           r.https.map((h) => it('HTTPS ' + h.target, h.ok, h.ok ? h.ms + T(' мс') : T('нет ответа'))),
           it(T('DNS через туннель (DoH)'), r.dns, r.dns ? T('работает') : T('нет')),
           it(T('Внешний IP'), !!r.ip, r.ip ? secret('tip-' + t.name, r.ip) : T('не получен')),
-          r.mtu ? it('MTU ' + (t.mtu || ''), r.mtu === 'ok', r.mtu === 'ok' ? T('проходит') : T('пакеты не проходят — подберите MTU')) : null));
+          r.mtu ? it('MTU ' + (r.mtu_value || t.mtu || ''), r.mtu === 'ok' ? true : r.mtu === 'fail' ? false : null, mtuText[r.mtu]) : null));
     }).catch((e) => replace(body, el('div', { class: 'alert crit' }, icon('alert'), el('div', null, e.message))));
   }
 

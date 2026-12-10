@@ -65,6 +65,16 @@ check("run: ввод, код возврата, нет команды", C.run(["c
 
 # фоновые задачи панели: зависшая без вывода команда снимается по сроку; одновременно не больше MAX_RUNNING
 import awgweb.data as D  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+with patch.object(D, "run", return_value=(1, "100% packet loss")):
+    check("MTU: молчание ICMP не считается превышением MTU", D.probe_tunnel_mtu("awgmain", 1420, ["1.1.1.1"]) == "unverified")
+with patch.object(D, "run", side_effect=lambda cmd, timeout: (0, "") if cmd[-2] == "56" else (1, "")):
+    check("MTU: малый пакет отвечает, большой не подтверждён", D.probe_tunnel_mtu("awgmain", 1420, ["1.1.1.1"]) == "limited")
+with patch.object(D, "run", return_value=(1, "ping: local error: message too long, mtu=1380")):
+    check("MTU: сообщение о фрагментации считается отказом", D.probe_tunnel_mtu("awgmain", 1420, ["1.1.1.1"]) == "fail")
+with patch.object(D, "run", side_effect=lambda cmd, timeout: (0, "") if cmd[-1] == "8.8.8.8" else (1, "")):
+    check("MTU: большой пакет прошёл через другой узел", D.probe_tunnel_mtu("awgmain", 1420, ["1.1.1.1", "8.8.8.8"]) == "ok")
 J = D.Jobs()
 jid = J.start("hang", ["bash", "-c", "sleep 30 & sleep 30"], timeout=1)
 time.sleep(2.5)

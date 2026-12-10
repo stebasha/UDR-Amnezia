@@ -208,7 +208,11 @@
     let j = null;
     try { j = await r.json(); } catch (e) { j = { error: T('неожиданный ответ (') + r.status + ')' }; }
     if (r.status === 401 && path !== '/api/login') { stopTimers(); showLogin(j && j.setup); const e401 = new ApiErr('нужен вход'); e401.auth = true; throw e401; }
-    if (!r.ok) throw new ApiErr((j && j.error) || (T('ошибка ') + r.status));
+    if (!r.ok) {
+      const error = new ApiErr((j && j.error) || (T('ошибка ') + r.status));
+      error.status = r.status;
+      throw error;
+    }
     return j;
   }
   function every(ms, fn, now) {
@@ -309,8 +313,16 @@
       let done = false;
       const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
         'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
-      const go = () => { done = true; m.close(); res(inp.value); };
-      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+      inp.required = true;
+      const go = () => {
+        if (done || !inp.reportValidity()) return;
+        const value = inp.value;
+        done = true;
+        inp.value = '';
+        m.close();
+        res(value);
+      };
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !e.repeat) { e.preventDefault(); go(); } });
       const m = modal(title, el('div', null, text ? el('p', null, text) : null, el('div', { class: 'field' }, el('label', null, T('Пароль от этой веб-панели (тот же, что при входе)')), inp)), [
         el('button', { class: 'btn', onclick: () => { done = true; m.close(); res(null); } }, T('Отмена')),
         el('button', { class: 'btn primary', onclick: go }, T('Подтвердить')),
@@ -1064,7 +1076,12 @@
     const body = el('div', null, el('div', { class: 'row' }, el('span', { class: 'spinner sm' }), T('Проверяю ') + t.name + T(': HTTPS к трём адресам, DNS через туннель, внешний IP, MTU… (до 30 с)')));
     modal(T('Тест ') + (t.label || t.name), body, []);
     api('/api/tunnel/test', { name: t.name }).then((r) => {
-      const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good ? 'ok' : 'crit') }), name, el('span', { class: 'v' }, val));
+      const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good === null ? 'warn' : good ? 'ok' : 'crit') }), name, el('span', { class: 'v' }, val));
+      const mtuText = {
+        ok: T('проходит'), fail: T('путь сообщает о слишком большом размере пакета'),
+        limited: T('малые пакеты отвечают, полный размер не подтверждён'),
+        unverified: T('нет ответов ICMP, MTU проверить не удалось'),
+      };
       replace(body,
         el('div', { class: 'alert ' + (r.ok ? 'ok' : 'crit') }, icon(r.ok ? 'okc' : 'alert'), el('div', null, r.ok ? T('Канал работает') : T('Канал не пропускает трафик'))),
         el('div', { class: 'spacer' }),
@@ -1073,7 +1090,7 @@
           r.https.map((h) => it('HTTPS ' + h.target, h.ok, h.ok ? h.ms + T(' мс') : T('нет ответа'))),
           it(T('DNS через туннель (DoH)'), r.dns, r.dns ? T('работает') : T('нет')),
           it(T('Внешний IP'), !!r.ip, r.ip ? secret('tip-' + t.name, r.ip) : T('не получен')),
-          r.mtu ? it('MTU ' + (t.mtu || ''), r.mtu === 'ok', r.mtu === 'ok' ? T('проходит') : T('пакеты не проходят — подберите MTU')) : null));
+          r.mtu ? it('MTU ' + (r.mtu_value || t.mtu || ''), r.mtu === 'ok' ? true : r.mtu === 'fail' ? false : null, mtuText[r.mtu]) : null));
     }).catch((e) => replace(body, el('div', { class: 'alert crit' }, icon('alert'), el('div', null, e.message))));
   }
 
@@ -1782,8 +1799,8 @@
     loadSp().catch(() => {});
     api('/api/overview').then((ov) => {
       updateChrome(ov);
-      const opts = () => ov.tunnels.map((t) => el('option', { value: t.name }, t.label ? t.label + ' (' + t.name + ')' : t.name));
-      replace(mtuSel, opts());
+      const opts = (list = ov.tunnels) => list.map((t) => el('option', { value: t.name }, t.label ? t.label + ' (' + t.name + ')' : t.name));
+      replace(mtuSel, opts(ov.tunnels.filter((t) => t.kind !== 'vless')));
       replace(spSel, el('option', { value: 'all' }, T('все туннели и WAN')), opts(), el('option', { value: 'wan' }, T('WAN напрямую (') + (ov.wan.if || '?') + ')'));
       replace(pgSel, opts(), el('option', { value: 'wan' }, T('WAN напрямую')));
     }).catch(() => {});
@@ -1794,6 +1811,7 @@
         domainTool(runTool).node,
         card(T('Подобрать и применить MTU'), el('div', null, el('p', { class: 'muted small' }, T('Найти MTU для туннеля и сразу записать его в конфиг (туннель перезапустится).')),
           el('div', { class: 'input-group' }, mtuSel, el('button', { class: 'btn', onclick: async () => {
+            if (!mtuSel.value) { err(T('Нет доступных туннелей AmneziaWG')); return; }
             if (!await confirmBox(T('MTU для ') + mtuSel.value, T('Туннель будет перезапущен с новым MTU.'), T('Подобрать и применить'))) return;
             runTool({ tool: 'mtu-apply', name: mtuSel.value }, 'MTU ' + mtuSel.value);
           } }, icon('ruler', 'sm'), T('Применить')))), { icon: 'ruler' })),
@@ -2844,7 +2862,27 @@
   // автоподбор обфускации (#33): перебор наборов, проверка, оценка; «Применить» — только по кнопке
   function tuneCard() {
     const box = el('div', { class: 'stack' }, el('div', { class: 'muted small' }, T('Загрузка…')));
-    let polling = false;
+    let polling = false, confirming = false;
+    async function tuneAction(trigger, title, details, submit, finished) {
+      if (confirming || polling) return;
+      confirming = true;
+      const buttons = Array.from(box.querySelectorAll('button[data-tune-action]:enabled'));
+      buttons.forEach((b) => { b.disabled = true; });
+      try {
+        const pw = await promptPw(title, details);
+        if (pw === null || !box.isConnected) return;
+        const result = await submit(pw);
+        (result.ok ? ok : err)(TM(result.msg));
+        if (box.isConnected) await finished(result);
+      } catch (e) {
+        err(e);
+        if (e.status === 409 && box.isConnected) await load();
+      } finally {
+        confirming = false;
+        if (!polling) buttons.forEach((b) => { b.disabled = false; });
+        if (trigger.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
+      }
+    }
     const load = async () => {
       let r;
       try { r = await api('/api/tune'); } catch (e) { replace(box, el('div', { class: 'alert crit' }, icon('alert'), el('div', null, String(e.message || e)))); return; }
@@ -2863,11 +2901,16 @@
       sel.addEventListener('change', fillMode); fillMode();
       const log = el('div', { class: 'out' + (r.log ? '' : ' hidden') });
       if (r.log) paint(log, r.log);
-      const go = el('button', { class: 'btn primary', disabled: r.running }, icon('activity', 'sm'), r.running ? T('Подбор идёт…') : T('Подобрать'));
-      go.addEventListener('click', async () => {
-        const pw = await promptPw(T('Подобрать параметры для ') + sel.value + '?', T('Туннель по очереди пробует наборы: на время подбора связь через него может прерываться, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'));
-        if (pw == null) return;
-        try { ok(TM((await api('/api/tune/run', { tunnel: sel.value, mode: mode.value, count: cnt.value.trim(), active: act.checked, current: pw })).msg)); follow(); } catch (e) { err(e); }
+      const go = el('button', { class: 'btn primary', 'data-tune-action': '', disabled: r.running || !r.tunnels.length },
+        icon('activity', 'sm'), r.running ? T('Подбор идёт…') : T('Подобрать'));
+      go.addEventListener('click', () => {
+        const payload = { tunnel: sel.value, mode: mode.value, count: cnt.value.trim(), active: act.checked };
+        if (!payload.tunnel) return;
+        tuneAction(go, T('Подобрать параметры для ') + payload.tunnel + '?',
+          T('Туннель по очереди пробует наборы: на время подбора связь через него может прерываться, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'),
+          (current) => api('/api/tune/run', { ...payload, current }), (result) => {
+            if (result.ok) { replace(go, icon('activity', 'sm'), T('Подбор идёт…')); follow(); }
+          });
       });
       const rows = r.rows.map((x) => el('tr', { class: x.n === r.best ? 'hl' : '' },
         el('td', { class: 'mono' }, x.n === 0 ? T('сейчас') : '№' + x.n),
@@ -2875,10 +2918,11 @@
         el('td', { class: 'mono small' }, x.ok ? x.loss + '% · ' + x.rtt + T(' мс · ') + x.mbps + T(' Мбит/с') : '—'),
         el('td', null, el('b', null, String(x.score)), x.n === r.best ? el('span', { class: 'badge ok' }, T('лучший')) : null),
         el('td', { class: 'mono small' }, x.params),
-        el('td', { class: 'r' }, x.ok && x.n !== 0 ? el('button', { class: 'btn sm' + (x.n === r.best ? ' primary' : ''), disabled: r.running, onclick: async () => {
-          const pw = await promptPw(T('Поставить набор №') + x.n + T(' на ') + r.head.tunnel + '?', r.head.mode === 'server' ? T('Параметры поменяются на VPS и роутере одновременно; не заработает — обе стороны вернутся.') : r.head.mode === 'xui' ? T('Параметры поменяются в 3x-ui и на роутере одновременно; не заработает — обе стороны вернутся.') : T('Меняется только конфиг роутера (прежний — в «Истории» туннеля).'));
-          if (pw == null) return;
-          try { const y = await api('/api/tune/apply', { n: x.n, current: pw }); (y.ok ? ok : err)(TM(y.msg)); if (y.job) follow(); else load(); } catch (e) { err(e); }
+        el('td', { class: 'r' }, x.ok && x.n !== 0 ? el('button', { class: 'btn sm' + (x.n === r.best ? ' primary' : ''), 'data-tune-action': '', disabled: r.running, onclick: (e) => {
+          tuneAction(e.currentTarget, T('Поставить набор №') + x.n + T(' на ') + r.head.tunnel + '?',
+            r.head.mode === 'server' ? T('Параметры поменяются на VPS и роутере одновременно; не заработает — обе стороны вернутся.') : r.head.mode === 'xui' ? T('Параметры поменяются в 3x-ui и на роутере одновременно; не заработает — обе стороны вернутся.') : T('Меняется только конфиг роутера (прежний — в «Истории» туннеля).'),
+            (current) => api('/api/tune/apply', { n: x.n, result: r.head.id, current }),
+            (result) => { if (result.job) follow(); else return load(); });
         } }, T('Применить')) : null)));
       replace(box,
         el('p', { class: 'muted small' }, T('Если провайдер начал узнавать или замедлять AmneziaWG: роутер перебирает наборы параметров обфускации, проверяет каждый (handshake, интернет, потери, задержка, скорость) и ставит оценку. «Только роутер» меняет параметры мусорных пакетов, которые сервер не сверяет, — подходит и для туннеля провайдера, и для 3x-ui. «Роутер и свой VPS» меняет и S1, S2, H1–H4 на вашем сервере.')),
@@ -2926,8 +2970,9 @@
     async function follow() {
       if (polling) return;
       polling = true;
-      for (let i = 0; i < 600; i++) {
+      for (let i = 0; i < 600 && box.isConnected; i++) {
         await new Promise((ok2) => setTimeout(ok2, 3000));
+        if (!box.isConnected) break;
         let x;
         try { x = await api('/api/tune'); } catch (e) { continue; }
         if (!x.running) break;
@@ -2935,7 +2980,7 @@
         if (lg) { lg.classList.remove('hidden'); paint(lg, x.log); lg.scrollTop = lg.scrollHeight; }
       }
       polling = false;
-      load();
+      if (box.isConnected) load();
     }
     load();
     return card(T('Подбор параметров обфускации'), box, { icon: 'shield' });
