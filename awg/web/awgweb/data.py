@@ -406,7 +406,10 @@ def overview():
     alerts = []
     if not fo:
         alerts.append(["crit", "Сторож awg-failover не работает: маршрута в туннель нет"])
-    if table and not active:
+    fallback = st.get("WAN_FALLBACK") == "1"
+    if fallback:
+        alerts.append(["warn", "Все VPN-каналы недоступны. Работает аварийный выход через WAN."])
+    elif table and not active:
         alerts.append(["crit", "В таблице PBR %s нет маршрута на туннель: устройства под PBR без интернета (утечки нет)" % table])
     if active and active != tl[0]["name"]:
         alerts.append(["warn", "Работает запасной канал %s" % active])
@@ -444,7 +447,7 @@ def overview():
     return {
         "host": socket.gethostname(), "version": read_file(os.path.join(DD, "VERSION")).strip() or VERSION, "panel": VERSION,
         "time": now(), "uptime": up, "load": load, "mem": mem, "level": level, "alerts": alerts,
-        "active": active, "forced": st.get("FORCED", ""), "can_swap": can_swap, "tunnels": tl, "services": services,
+        "active": active, "wan_fallback": fallback, "forced": st.get("FORCED", ""), "can_swap": can_swap, "tunnels": tl, "services": services,
         "pbr": {"table": table, "mark": e.get("MARK", ""), "rail": e.get("RAIL_IF", ""), "routes": tb.strip().splitlines(),
                 "killswitch": "blackhole" in tb, "subnets": e.get("EXTRA_SUBNETS", "")},
         "wan": {"if": wan, "ip": if_ipv4(wan) if wan else ""},

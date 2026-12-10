@@ -40,7 +40,7 @@ check("…ещё ждём (10 минут)", TL.autotune_tick() == [] and not RUN
 CLOCK["t"] += 360
 m = TL.autotune_tick()
 check("15 минут без handshake — подбор «только роутер» на неактивном основном", m and m[0]["kind"] == "start" and m[0]["tunnel"] == "awgmain"
-      and RUNS and RUNS[-1][-4:] == ["run", "awgmain", "client", "5"] and "--active" not in RUNS[-1], (m, RUNS[-1:]))
+      and RUNS and RUNS[-1][-4:] == ["run", "awgmain", "client", "7"] and "--active" not in RUNS[-1], (m, RUNS[-1:]))
 check("активный канал не трогается", all("awgbackup" not in c for c in RUNS))
 TUNE["running"] = True
 CLOCK["t"] += 60

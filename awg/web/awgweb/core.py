@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import zlib
 
-VERSION = "1.11.0"
+VERSION = "1.12.0"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -421,6 +421,33 @@ def state():
     return parse_env_text(read_file(STATEF))
 
 
+def management_socket(address, timeout=15, source_address=None):
+    """TCP через активный туннель. Привязка сокета не меняет маршруты остальных программ."""
+    st = state()
+    iface = st.get("ACTIVE", "")
+    if st.get("WAN_FALLBACK") == "1" or not NAME_RE.fullmatch(iface):
+        raise OSError("управление через VPN: нет активного туннеля")
+    error = OSError("нет адреса для подключения через VPN")
+    deadline = time.monotonic() + (timeout if timeout is not None else 15)
+    for family, kind, proto, _, addr in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("истекло время подключения через VPN")
+        s = socket.socket(family, kind, proto)
+        try:
+            s.settimeout(left)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode("ascii") + b"\0")
+            if source_address:
+                s.bind(source_address)
+            s.connect(addr)
+            s.settimeout(timeout)
+            return s
+        except OSError as ex:
+            error = ex
+            s.close()
+    raise error
+
+
 def svc_active(u):
     return run(["systemctl", "is-active", "--quiet", u], timeout=5)[0] == 0
 
@@ -544,6 +571,24 @@ def v_subnets(v):
     return " ".join(out)
 
 
+CLIENT_MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\Z")
+
+
+def v_client_routes(v):
+    entries = str(v).lower().split()
+    if len(entries) > 64:
+        raise ValueError("не более 64 устройств")
+    routes = {}
+    for entry in entries:
+        mac, _, mode = entry.partition(",")
+        if not CLIENT_MAC.fullmatch(mac) or int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00" or mode not in ("vpn", "direct"):
+            raise ValueError("укажите MAC и один режим: vpn или direct")
+        if mac in routes:
+            raise ValueError("у устройства может быть только один маршрут")
+        routes[mac] = mode
+    return " ".join("%s,%s" % (mac, routes[mac]) for mac in sorted(routes))
+
+
 def v_hosts(v):
     out = []
     for x in str(v).split():
@@ -603,6 +648,7 @@ def v_https_urls(v):
 
 SETTINGS = {
     # ключ: (проверка, службы для перезапуска, описание)
+    "FAILOVER_WAN": (v_choice("yes", "no"), ["awg-failover"], "Аварийный выход через WAN"),
     "RECOVER_SEC": (v_int(30, 86400), ["awg-failover"], "Возврат на приоритетный канал после, с"),
     "QUALITY": (v_choice("yes", "no"), ["awg-failover"], "Переключение по качеству"),
     "QUALITY_LOSS": (v_int(5, 100), ["awg-failover"], "Порог потерь, %"),
@@ -615,6 +661,7 @@ SETTINGS = {
     "RECHECK_MAX": (v_int(5, 3600), ["awg-failover"], "После 10 минут — раз в, с"),
     "EXTRA_SUBNETS": (v_subnets, ["awg-subnets", "awg-guard"], "Подсети VPN-сервера роутера"),
     "TUN_DOMAINS": (v_domains, ["awg-self", "awg-guard"], "Сайты через туннель (даже из выбранных стран)"),
+    "CLIENT_ROUTES": (v_client_routes, ["awg-guard"], "Маршруты устройств"),
     "TUN_CLIENTS": (v_hosts, ["awg-guard"], "Для кого сайты через туннель без PBR (пусто — LAN и клиенты VPN-сервера)"),
     "DIRECT_DOMAINS": (v_domains, ["awg-self", "awg-guard"], "Сайты напрямую (даже иностранные)"),
     "DIRECT_SUBNETS": (v_subnets, ["awg-guard"], "Подсети напрямую (исключения)"),
@@ -645,7 +692,7 @@ SETTINGS = {
     "SEC_RATE_BAN_HOURS": (v_int(1, 168), ["awg-guard"], "Блокировка за подбор паролей на, ч"),
     "SEC_ALLOW_IPS": (v_hosts, ["awg-guard"], "Адреса, которые не блокируются никогда"),
 }
-DEFAULTS = {"RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
+DEFAULTS = {"FAILOVER_WAN": "yes", "RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
             "CHECK_RX_MIN": "65536", "CHECK_MAX_AGE": "60", "RECHECK_AFTER": "120", "RECHECK_SLOW": "30", "RECHECK_MAX": "60",
             "LEAK_GUARD": "no", "LEAK_V6": "block", "UI_FIX": "no", "UI_DOMAINS": "ui.com", "UI_DNS": "9.9.9.9",
             "DNS_ALL_TUNNEL": "no", "LISTS_MODE": "off", "DNS_INTERCEPT": "no", "DNS_BLOCK_DOT": "no", "TRAFFIC_ACCT": "no", "AUTO_TUNE": "no",
@@ -701,7 +748,7 @@ def apply_services(services, e):
                     or e.get("DNS_ALL_TUNNEL") == "yes",
         "awg-guard": e.get("LEAK_GUARD") == "yes" or bool((e.get("TUN_DOMAINS", "") + e.get("DIRECT_DOMAINS", "")
                                                           + e.get("DIRECT_SUBNETS", "")).strip())
-                     or e.get("LISTS_MODE", "off") != "off" or e.get("DNS_INTERCEPT") == "yes" or e.get("SEC_PROTECT") == "yes",
+                     or bool(e.get("CLIENT_ROUTES")) or e.get("LISTS_MODE", "off") != "off" or e.get("DNS_INTERCEPT") == "yes" or e.get("SEC_PROTECT") == "yes",
         "awg-metrics": svc_installed("awg-metrics") or bool(e.get("METRICS_PORT")),
     }
     for u in services:

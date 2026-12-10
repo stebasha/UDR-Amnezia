@@ -439,7 +439,7 @@
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
     replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
     replace($('#ver'), 'v' + ov.version);
-    replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.active || T('нет'))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
+    replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }
 
   // ===================================================================== маршрутизатор страниц
@@ -1330,6 +1330,38 @@
         compact ? null : el('td', { class: 'r nowrap' }, c.bytes ? fmtBytes(c.bytes) : '—'),
         compact ? null : el('td', { class: 'mono small muted' }, c.top.join(', ')))))));
   }
+  function clientRoutesCard(onSave) {
+    const box = el('div', { class: 'stack' }, T('Загрузка…'));
+    api('/api/client-routes').then(({ devices }) => {
+      const search = el('input', { class: 'input', type: 'search', placeholder: T('поиск по имени, IP, MAC'), 'aria-label': T('Устройство') });
+      const entries = el('div', { class: 'stack country-list' });
+      const rows = devices.map((d) => {
+        const name = [d.name, d.ip, d.mac].filter(Boolean).join(' · ');
+        const mode = el('select', { class: 'input', 'aria-label': name },
+          [['', T('По правилам UniFi и GeoIP')], ['vpn', T('Только через VPN')], ['direct', T('Напрямую')]]
+            .map(([value, label]) => el('option', { value, selected: value === d.mode }, label)));
+        const line = el('label', { class: 'row between wrap' }, el('span', null, name), mode);
+        return { mac: d.mac, term: name.toLowerCase(), mode, line };
+      });
+      const save = el('button', { class: 'btn primary' }, T('Применить'));
+      save.addEventListener('click', () => busy(save, async () => {
+        try {
+          const values = rows.filter((r) => r.mode.value).map((r) => r.mac + ',' + r.mode.value).join(' ');
+          const result = await api('/api/settings', { values: { CLIENT_ROUTES: values } });
+          if (result.ok) { ok(result.msg); if (onSave) onSave(); } else err(result.msg);
+        } catch (e) { err(e); }
+      }));
+      search.addEventListener('input', () => {
+        const term = search.value.trim().toLowerCase();
+        for (const r of rows) r.line.classList.toggle('hidden', !r.term.includes(term));
+      });
+      add(entries, rows.map((r) => r.line));
+      replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC. При отказе всех туннелей действует настройка аварийного WAN.')),
+        rows.length ? [search, entries, save] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));
+    }).catch((e) => { box.textContent = e.message; });
+    return card(T('Маршруты устройств'), box, { icon: 'users' });
+  }
+
   PAGES.clients = function (main) {
     const box = el('div');
     const q = el('input', { class: 'input', placeholder: T('поиск по имени, IP, MAC'), spellcheck: 'false' });
@@ -1344,6 +1376,7 @@
     q.addEventListener('input', show);
     add(main, [head(T('Клиенты в туннеле')),
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Устройства LAN, чьи соединения сейчас идут через туннели (по таблице conntrack: метка PBR '), el('code', null, '—'), T(' или адрес туннеля). Кто попадает в туннель, задаётся правилами PBR в UniFi и доменами в «Маршрутизации».'))),
+      clientRoutesCard(),
       el('div', { class: 'spacer' }),
       el('section', { class: 'card' }, el('div', { class: 'hd' }, icon('users'), el('h2', null, T('Сейчас')), sum, q), box)]);
     every(5000, async () => {
@@ -1355,6 +1388,7 @@
 
   // ===================================================================== формы настроек
   const SPEC = {
+    FAILOVER_WAN: { t: 'bool', hint: T('Если все VPN-каналы недоступны, интернет временно идёт напрямую, даже у устройств в режиме «Только через VPN».') },
     RECOVER_SEC: { t: 'num', unit: T('с'), hint: T('Сколько основной канал должен проработать стабильно, прежде чем сторож вернётся на него.') },
     QUALITY: { t: 'bool', hint: T('Уходить с канала, если потери или задержка выше порога, а другой канал лучше.') },
     QUALITY_LOSS: { t: 'num', unit: '%', hint: T('Потери пакетов, при которых канал считается плохим.') },
@@ -1373,7 +1407,7 @@
     LEAK_GUARD: { t: 'bool', hint: T('Запрет выхода трафика PBR-устройств в WAN мимо туннеля — вторая линия защиты после blackhole.') },
     LEAK_V6: { t: 'choice', opts: [['block', T('Блокировать')], ['route', T('Через туннель')], ['off', T('Не трогать')]], hint: T('IPv6 устройств под PBR: «Блокировать» (по умолчанию) — устройства идут по IPv4 через туннель; «Через туннель» — IPv6 тоже идёт через туннель, если сервер выдал туннелю IPv6-адрес (иначе отклоняется); «Не трогать» — IPv6 идёт мимо туннеля.') },
     LISTS_MODE: { t: 'choice', opts: [['off', T('Всё (как настроено в UniFi)')], ['blocked', T('Только заблокированное')], ['geoip', T('Всё, кроме выбранных стран')]], hint: T('Для устройств под PBR (и дополнительных маршрутов). «Только заблокированное» — через туннель идут только адреса из списков заблокированного, остальное напрямую. «Всё, кроме стран» — напрямую идут только адреса выбранных стран (умный дом с серверами в Китае, местные сервисы), остальное через туннель. Сужает то, что UniFi уже отправила в туннель: для «Всё, кроме стран» правило PBR устройства должно вести весь его трафик (назначение — Internet).') },
-    GEO_COUNTRIES: { t: 'text', ph: 'ru cn by kz', hint: T('Коды стран через пробел; их адреса идут напрямую в режиме «Всё, кроме выбранных стран».') },
+    GEO_COUNTRIES: { t: 'countries', hint: T('IPv4-адреса выбранных стран идут напрямую.') },
     LIST_URLS: { t: 'list', ph: 'https://antifilter.download/list/allyouneed.lst', hint: T('Списки заблокированного (по сети IPv4 на строку). Пусто — antifilter.download. Обновляются раз в сутки; не скачались — остаются прежние.') },
     DNS_INTERCEPT: { t: 'bool', hint: T('Устройства с «зашитым» DNS (8.8.8.8, 114.114.114.114 — телевизоры, умный дом) спрашивают DNS у роутера: домены через туннель, исключения и правила UniFi по доменам работают и для них. Чтобы сам роутер спрашивал DNS через туннель — включите «Весь DNS роутера через туннель». Фильтр контента UniFi не обходится.') },
     DNS_CLIENTS: { t: 'list', ph: '192.168.1.50\n192.168.1.64/28', hint: T('Чей DNS перехватывать. Пусто — вся LAN.') },
@@ -1389,8 +1423,33 @@
     if (!SETTINGS_CACHE || force) SETTINGS_CACHE = await api('/api/settings');
     return SETTINGS_CACHE;
   }
-  function settingsForm(title, ic, keys, data, note) {
-    const ctl = {};
+  function countryPicker(value) {
+    const chosen = new Set(value.toLowerCase().split(/[\s,]+/).filter(Boolean));
+    const display = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames([LANG], { type: 'region' }) : null;
+    const codes = ('ad ae af ag ai al am ao aq ar as at au aw ax az ba bb bd be bf bg bh bi bj bl bm bn bo bq br bs bt bv bw by bz ca cc cd cf cg ch ci ck cl cm cn co cr cu cv cw cx cy cz de dj dk dm do dz ec ee eg eh er es et fi fj fk fm fo fr ga gb gd ge gf gg gh gi gl gm gn gp gq gr gs gt gu gw gy hk hm hn hr ht hu id ie il im in io iq ir is it je jm jo jp ke kg kh ki km kn kp kr kw ky kz la lb lc li lk lr ls lt lu lv ly ma mc md me mf mg mh mk ml mm mn mo mp mq mr ms mt mu mv mw mx my mz na nc ne nf ng ni nl no np nr nu nz om pa pe pf pg ph pk pl pm pn pr ps pt pw py qa re ro rs ru rw sa sb sc sd se sg sh si sj sk sl sm sn so sr ss st sv sx sy sz tc td tf tg th tj tk tl tm tn to tr tt tv tw tz ua ug um us uy uz va vc ve vg vi vn vu wf ws xk ye yt za zm zw').split(' ');
+    const name = (code) => (display ? display.of(code.toUpperCase()) : code.toUpperCase());
+    const all = [...new Set([...codes, ...chosen])].sort((a, b) => name(a).localeCompare(name(b), LANG));
+    const search = el('input', { class: 'input', type: 'search', placeholder: T('Название страны или код'), 'aria-label': T('Название страны или код') });
+    const list = el('div', { class: 'stack country-list' });
+    const selected = el('summary');
+    function updateSummary() {
+      selected.textContent = chosen.size ? [...chosen].map(name).sort((a, b) => a.localeCompare(b, LANG)).join(', ') : T('Выбрать страны');
+    }
+    const items = all.map((code) => {
+      const cb = el('input', { type: 'checkbox', checked: chosen.has(code), value: code });
+      cb.addEventListener('change', () => { if (cb.checked) chosen.add(code); else chosen.delete(code); updateSummary(); });
+      return [el('label', { class: 'row' }, cb, name(code) + ' (' + code.toUpperCase() + ')'), name(code).toLowerCase() + ' ' + code];
+    });
+    add(list, items.map(([node]) => node));
+    search.addEventListener('input', () => {
+      const q = search.value.trim().toLowerCase();
+      for (const [node, label] of items) node.classList.toggle('hidden', !label.includes(q));
+    });
+    updateSummary();
+    return { node: el('details', null, selected, search, list), value: () => [...chosen].sort().join(' ') };
+  }
+  function settingsForm(title, ic, keys, data, note, compact = false) {
+    const ctl = {}, fields = {};
     const rows = keys.map((k) => {
       const sp = SPEC[k], v = data.values[k] || '';
       let c;
@@ -1401,6 +1460,9 @@
       } else if (sp.t === 'choice') {
         const s = el('select', { class: 'input' }, sp.opts.map(([val, name]) => el('option', { value: val, selected: v === val }, name)));
         c = s; ctl[k] = () => s.value;
+      } else if (sp.t === 'countries') {
+        const picker = countryPicker(v);
+        c = picker.node; ctl[k] = picker.value;
       } else if (sp.t === 'list') {
         const ta = el('textarea', { class: 'input', placeholder: sp.ph || '', spellcheck: 'false', rows: 3 });
         ta.value = v.split(/\s+/).filter(Boolean).join('\n');
@@ -1410,9 +1472,19 @@
         c = sp.unit ? el('div', { class: 'input-group' }, inp, el('span', { class: 'muted row' }, sp.unit)) : inp;
         ctl[k] = () => inp.value.trim();
       }
-      return el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, TM(data.labels[k] || k)), el('span', null, sp.hint), el('div', { class: 'small muted mono' }, k)),
+      fields[k] = c;
+      return el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, TM(data.labels[k] || k)), el('span', null, sp.hint), compact ? null : el('div', { class: 'small muted mono' }, k)),
         el('div', { class: 'ctl' + (sp.t === 'bool' ? ' auto' : '') }, c));
     });
+    if (fields.LISTS_MODE) {
+      const setVisibility = () => {
+        for (const [key, mode] of [['GEO_COUNTRIES', 'geoip'], ['LIST_URLS', 'blocked']]) {
+          if (fields[key]) fields[key].closest('.setting').classList.toggle('hidden', ctl.LISTS_MODE() !== mode);
+        }
+      };
+      fields.LISTS_MODE.addEventListener('change', setVisibility);
+      setVisibility();
+    }
     const save = el('button', { class: 'btn primary' }, icon('check', 'sm'), T('Применить'));
     const res = el('div', { class: 'res hidden' });
     save.addEventListener('click', () => busy(save, async () => {
@@ -1449,15 +1521,22 @@
       el('div', null, el('div', { class: 'small muted' }, T('Маршруты в таблице ') + (p.TABLE || '')),
         el('pre', { class: 'res' }, ov.pbr.routes.join('\n') || T('(пусто)')))),
     { icon: 'route', right: el('a', { class: 'btn sm', href: '#/tools' }, T('Проверить')) });
+    const { outCard, runTool } = toolOutput();
+    outCard.classList.add('hidden');
+    const domain = domainTool((payload, title) => { outCard.classList.remove('hidden'); return runTool(payload, title); });
     replace(body,
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Какие устройства идут через туннель, задаётся в UniFi Network: Settings → Routing → Policy-Based Routes (профиль '), el('b', null, p.RAIL_IF || '—'), T('). Здесь — то, что работает поверх: домены, исключения, защита от утечек.'))),
-      pbr,
+      domain.node,
+      outCard,
+      clientRoutesCard(domain.refreshClients),
       // всё, что решает «туннель или напрямую», — в одной форме: режим, страны и исключения в обе стороны
-      settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus()),
+      settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus(), true),
+      el('details', null, el('summary', null, T('Дополнительные настройки')),
+      pbr,
       settingsForm(T('Защита от утечек'), 'shield', ['LEAK_GUARD', 'LEAK_V6'], d),
       settingsForm(T('DNS устройств'), 'search', ['DNS_INTERCEPT', 'DNS_CLIENTS', 'DNS_BLOCK_DOT', 'DNS_ALL_TUNNEL'], d),
       settingsForm(T('VPN-сервер роутера'), 'users', ['EXTRA_SUBNETS'], d),
-      settingsForm(T('Облако UniFi'), 'globe', ['UI_FIX', 'UI_DOMAINS', 'UI_DNS'], d));
+      settingsForm(T('Облако UniFi'), 'globe', ['UI_FIX', 'UI_DOMAINS', 'UI_DNS'], d)));
   };
 
   // ===================================================================== ИНСТРУМЕНТЫ
@@ -1475,7 +1554,7 @@
     ['self-reconnect', T('Переподключить облако'), 'refresh', T('Сбросить соединения роутера с облаком UniFi, чтобы они пошли новым путём.')],
     ['report', T('Отчёт для помощи'), 'file', T('Обезличенный отчёт (ключи, токены и IP скрыты) — приложить к issue на GitHub.')],
   ];
-  PAGES.tools = function (main) {
+  function toolOutput() {
     const out = el('div', { class: 'out', 'aria-live': 'polite' }, el('div', { class: 'empty' }, T('Выберите инструмент — вывод появится здесь.')));
     const status = el('span', { class: 'muted small' });
     const dl = el('span');
@@ -1513,15 +1592,41 @@
       S.timers.push(polling);
       poll();
     }
+    return { outCard, runTool, running: () => polling !== null };
+  }
+
+  function domainTool(runTool) {
+    const dom = el('input', { class: 'input', placeholder: 'youtube.com', 'aria-label': T('Домен'), autocapitalize: 'off', spellcheck: 'false' });
+    const details = el('input', { type: 'checkbox' });
+    const target = el('select', { class: 'input hidden', 'aria-label': T('Устройство') },
+      el('option', { value: '' }, T('Основной PBR')));
+    const refreshClients = () => api('/api/client-routes').then(({ devices }) => {
+      const fixed = devices.filter((d) => d.mode), selected = target.value;
+      replace(target, el('option', { value: '' }, T('Основной PBR')),
+        fixed.map((d) => el('option', { value: d.mac, selected: d.mac === selected }, [d.name, d.ip].filter(Boolean).join(' · ') || d.mac)));
+      target.classList.toggle('hidden', !fixed.length);
+    }).catch(() => {});
+    refreshClients();
+    const form = el('form', null,
+      el('div', { class: 'input-group' }, dom, el('button', { type: 'submit', class: 'btn primary' }, icon('search', 'sm'), T('Проверить'))),
+      target,
+      el('label', { class: 'row small' }, details, T('Сравнить доступность HTTPS через туннель и напрямую')));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const domain = dom.value.trim();
+      if (domain) runTool({ tool: 'domain-check', domain, client: target.value, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
+    });
+    return { node: card(T('Проверка домена'), form, { icon: 'globe' }), refreshClients };
+  }
+
+  PAGES.tools = function (main) {
+    const { outCard, runTool, running } = toolOutput();
     const tiles = TOOLS.map(([k, name, ic, desc]) => el('div', { class: 'card tool' },
       el('div', { class: 'ti' }, el('span', { class: 'ib' }, icon(ic)), name), el('p', null, desc),
       el('div', null, el('button', { class: 'btn sm', onclick: async () => {
         if ((k === 'selftest-full' || k === 'switch-test') && !await confirmBox(name, k === 'switch-test' ? T('Основной канал будет «уронен» флагом на время теста. Трафик PBR ненадолго уйдёт на запасной канал.') : T('Туннели будут кратко отключены: трафик PBR остановится на несколько секунд.'), T('Запустить'))) return;
         runTool({ tool: k }, name);
       } }, icon('play', 'sm'), T('Запустить')))));
-    const dom = el('input', { class: 'input', placeholder: 'youtube.com', autocapitalize: 'off', spellcheck: 'false' });
-    const domGo = () => { if (dom.value.trim()) runTool({ tool: 'domain-check', domain: dom.value.trim() }, T('Проверка ') + dom.value.trim()); };
-    dom.addEventListener('keydown', (e) => { if (e.key === 'Enter') domGo(); });
     const mtuSel = el('select', { class: 'input' });
     const spSel = el('select', { class: 'input' }), spSize = el('select', { class: 'input' }, [5, 10, 25, 50].map((x) => el('option', { value: x, selected: x === 10 }, x + T(' МБ'))));
     const pgSel = el('select', { class: 'input' }), pgHost = el('input', { class: 'input', value: '1.1.1.1', spellcheck: 'false', autocapitalize: 'off' });
@@ -1544,12 +1649,11 @@
       replace(spSel, el('option', { value: 'all' }, T('все туннели и WAN')), opts(), el('option', { value: 'wan' }, T('WAN напрямую (') + (ov.wan.if || '?') + ')'));
       replace(pgSel, opts(), el('option', { value: 'wan' }, T('WAN напрямую')));
     }).catch(() => {});
-    const watchDone = async () => { await new Promise((r) => setTimeout(r, 2000)); for (let i = 0; i < 300 && polling; i++) await new Promise((r) => setTimeout(r, 1000)); loadSp().catch(() => {}); };
+    const watchDone = async () => { await new Promise((r) => setTimeout(r, 2000)); for (let i = 0; i < 300 && running(); i++) await new Promise((r) => setTimeout(r, 1000)); loadSp().catch(() => {}); };
     add(main, [
       head(T('Инструменты')),
       el('div', { class: 'grid g-2e' },
-        card(T('Проверка домена'), el('div', null, el('p', { class: 'muted small' }, T('Куда пойдёт сайт, открывается ли он через туннель и напрямую, попал ли в наборы доменов.')),
-          el('div', { class: 'input-group' }, dom, el('button', { class: 'btn primary', onclick: domGo }, icon('search', 'sm'), T('Проверить')))), { icon: 'globe' }),
+        domainTool(runTool).node,
         card(T('Подобрать и применить MTU'), el('div', null, el('p', { class: 'muted small' }, T('Найти MTU для туннеля и сразу записать его в конфиг (туннель перезапустится).')),
           el('div', { class: 'input-group' }, mtuSel, el('button', { class: 'btn', onclick: async () => {
             if (!await confirmBox(T('MTU для ') + mtuSel.value, T('Туннель будет перезапущен с новым MTU.'), T('Подобрать и применить'))) return;
@@ -1684,7 +1788,7 @@
     try {
       const d = await settings(true);
       add(body, [
-        settingsForm(T('Переключение каналов'), 'switch', ['RECOVER_SEC', 'QUALITY', 'QUALITY_LOSS', 'QUALITY_RTT', 'MIN_DWELL'], d,
+        settingsForm(T('Переключение каналов'), 'switch', ['FAILOVER_WAN', 'RECOVER_SEC', 'QUALITY', 'QUALITY_LOSS', 'QUALITY_RTT', 'MIN_DWELL'], d,
           el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Сторож проверяет каналы каждые несколько секунд (HTTPS к 1.1.1.1, 8.8.8.8, 9.9.9.9). При падении активного — уходит на следующий по приоритету; на основной возвращается после стабильной работы.')))),
         settingsForm(T('Экономия ресурсов роутера'), 'cpu', ['CHECK_RX_MIN', 'CHECK_MAX_AGE', 'RECHECK_AFTER', 'RECHECK_SLOW', 'RECHECK_MAX'], d,
           el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Значения по умолчанию подходят почти всем: меньше запросов через туннели и процессов на роутере без потери скорости переключения.')))),
@@ -1780,6 +1884,10 @@
         el('div', { class: 'field' }, el('label', null, T('ntfy: адрес темы')), ntfy, el('span', { class: 'hint' }, T('ntfy.sh или свой сервер; приоритет по важности события.'))),
         el('div', { class: 'field' }, el('label', null, T('ntfy: токен')), ntok, c3))), { icon: 'bell', foot: [test, save] });
   }
+  function managementVpnOption(input) {
+    return el('div', { class: 'field' }, el('label', { class: 'row' }, input, T('Управление через VPN')),
+      el('span', { class: 'hint' }, T('Только запросы управления идут через активный туннель. При его отсутствии запрос завершится ошибкой.')));
+  }
   // журнал действия на VPS (awg-vps-job): обновлять, пока идёт; итог — по «[код N]» в конце
   async function followVpsJob(box) {
     box.classList.remove('hidden');
@@ -1812,15 +1920,16 @@
       const hs = el('input', { class: 'input mono', placeholder: '203.0.113.10', spellcheck: 'false' });
       const ps = el('input', { class: 'input mono', value: '22', inputmode: 'numeric' });
       const us = el('input', { class: 'input mono', value: 'root', spellcheck: 'false' });
+      const vpn = el('input', { type: 'checkbox' });
       const sv = el('button', { class: 'btn primary' }, T('Добавить'));
       const m = modal(T('Ещё один свой VPS'), el('div', null, el('p', { class: 'muted small' }, T('Ключ роутера общий для всех VPS. После добавления выберите VPS в списке и нажмите «Добавить ключ роутера» или «Подключить и настроить».')),
         el('div', { class: 'form-grid' },
           el('div', { class: 'field' }, el('label', null, T('Название')), lb),
           el('div', { class: 'field' }, el('label', null, T('Адрес VPS')), hs),
           el('div', { class: 'field' }, el('label', null, T('Порт SSH')), ps),
-          el('div', { class: 'field' }, el('label', null, T('Пользователь')), us))), [el('button', { class: 'btn', onclick: () => m.close() }, T('Отмена')), sv]);
+          el('div', { class: 'field' }, el('label', null, T('Пользователь')), us)), managementVpnOption(vpn)), [el('button', { class: 'btn', onclick: () => m.close() }, T('Отмена')), sv]);
       sv.addEventListener('click', () => busy(sv, async () => {
-        try { const x = await api('/api/vps', { new: true, label: lb.value.trim(), host: hs.value.trim(), port: ps.value.trim(), user: us.value.trim() }); ok(x.msg); m.close(); rerender(x.vps); } catch (e) { err(e); }
+        try { const x = await api('/api/vps', { new: true, label: lb.value.trim(), host: hs.value.trim(), port: ps.value.trim(), user: us.value.trim(), via_vpn: vpn.checked }); ok(x.msg); m.close(); rerender(x.vps); } catch (e) { err(e); }
       }));
     });
     const delV = el('button', { class: 'btn danger' }, T('Убрать из списка'));
@@ -1829,13 +1938,14 @@
       try { ok((await api('/api/vps/del', { vps: vid })).msg); rerender('main'); } catch (e) { err(e); }
     });
     const vlabel = el('input', { class: 'input', value: r.label || '', maxlength: 40, placeholder: vid === 'main' ? T('основной') : '' });
+    const vpn = el('input', { type: 'checkbox', checked: r.via_vpn });
     const host = el('input', { class: 'input mono', value: r.host, placeholder: r.host_default || '203.0.113.10', spellcheck: 'false' });
     const port = el('input', { class: 'input mono', value: r.port, inputmode: 'numeric' });
     const user = el('input', { class: 'input mono', value: r.user, spellcheck: 'false' });
     const out = el('div', { class: 'out hidden' });
     const show = (text) => { paint(out, text); out.classList.remove('hidden'); };
     const save = el('button', { class: 'btn primary' }, icon('check', 'sm'), T('Сохранить'));
-    save.addEventListener('click', () => busy(save, async () => { try { ok((await api('/api/vps', { vps: vid, label: vlabel.value.trim(), host: host.value.trim(), port: port.value.trim(), user: user.value.trim() })).msg); } catch (e) { err(e); } }));
+    save.addEventListener('click', () => busy(save, async () => { try { ok((await api('/api/vps', { vps: vid, label: vlabel.value.trim(), host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), via_vpn: vpn.checked })).msg); } catch (e) { err(e); } }));
     const test = el('button', { class: 'btn' }, icon('activity', 'sm'), T('Проверить подключение'));
     test.addEventListener('click', () => busy(test, async () => { try { const x = await api('/api/vps/test', { vps: vid }); (x.ok ? ok : err)(x.ok ? T('VPS доступен') : T('VPS недоступен')); show(x.msg); } catch (e) { err(e); } }));
     const st = el('button', { class: 'btn' }, icon('activity', 'sm'), T('Состояние сервера'));
@@ -1872,7 +1982,7 @@
       const pw = await promptPw(T('Подключить VPS?'), T('Роутер войдёт на VPS (пароль VPS — только для первого входа, не сохраняется), положит туда свой ключ, соберёт AmneziaWG из исходников amnezia-vpn (3–7 минут), создаст сервер и добавит туннель. Нужны Ubuntu или Debian и root. Существующие туннели не трогаются.'));
       if (pw == null) return;
       try {
-        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'setup', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), vps_password: vpw.value,
+        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'setup', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), via_vpn: vpn.checked, vps_password: vpw.value,
           name: tname.value.trim(), awg_port: aport.value.trim(), current: pw })).msg);
         vpw.value = '';
         await follow();
@@ -1886,7 +1996,7 @@
       const pw = await promptPw(T('Добавить ключ роутера на VPS?'), T('Для VPS, где сервер уже настроен: роутер войдёт по паролю один раз и добавит свой ключ в ~/.ssh/authorized_keys. Дальше обновление, состояние, ключи и обфускация — без пароля. Сервер не меняется.'));
       if (pw == null) return;
       try {
-        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'addkey', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), vps_password: vpw.value, current: pw })).msg);
+        ok((await api('/api/vps/run', { vps: vid, label: vlabel.value.trim(), action: 'addkey', host: host.value.trim(), port: port.value.trim(), user: user.value.trim(), via_vpn: vpn.checked, vps_password: vpw.value, current: pw })).msg);
         vpw.value = '';
         await follow();
       } catch (e) { err(e); }
@@ -1907,7 +2017,7 @@
             el('div', { class: 'field' }, el('label', null, T('Название')), vlabel),
             el('div', { class: 'field' }, el('label', null, T('Адрес VPS')), host, el('span', { class: 'hint' }, r.host_default ? T('Пусто — ваш VPS из настройки: ') + r.host_default : T('IP или имя сервера'))),
             el('div', { class: 'field' }, el('label', null, T('Порт SSH')), port),
-            el('div', { class: 'field' }, el('label', null, T('Пользователь')), user),
+            el('div', { class: 'field' }, el('label', null, T('Пользователь')), user), managementVpnOption(vpn),
             el('div', { class: 'field' }, el('label', null, T('Пароль VPS')), vpw),
             el('div', { class: 'field' }, el('label', null, T('Имя нового туннеля')), tname),
             el('div', { class: 'field' }, el('label', null, T('Порт AmneziaWG (UDP)')), aport, el('span', { class: 'hint' }, T('Откройте его в файрволе хостера')))),
@@ -2399,12 +2509,13 @@
       const tok = el('input', { class: 'input mono', type: 'password', autocomplete: 'off', placeholder: p.token_set ? T('задан — оставьте пустым, чтобы не менять') : T('в 3x-ui: «Учетная запись → Токен API»') });
       const host = el('input', { class: 'input mono', value: p.host, placeholder: p.host_default || 'vps.example.com', spellcheck: 'false' });
       const insec = el('input', { type: 'checkbox', checked: p.insecure });
+      const vpn = el('input', { type: 'checkbox', checked: p.via_vpn });
       const sw = el('div', { class: 'setting' }, el('div', { class: 'txt' }, el('b', null, T('Без проверки сертификата')), el('span', null, T('Для самоподписанного сертификата панели 3x-ui.'))),
         el('div', { class: 'ctl auto' }, el('label', { class: 'switch' }, insec, el('span', { class: 'knob' }))));
       const save = el('button', { class: 'btn primary' }, icon('check', 'sm'), p.id ? T('Сохранить') : T('Добавить панель'));
       save.addEventListener('click', () => busy(save, async () => {
         try {
-          const x = await api('/api/xui', { id: p.id, label: label.value.trim(), url: url.value.trim(), token: tok.value.trim(), host: host.value.trim(), insecure: insec.checked });
+          const x = await api('/api/xui', { id: p.id, label: label.value.trim(), url: url.value.trim(), token: tok.value.trim(), host: host.value.trim(), insecure: insec.checked, via_vpn: vpn.checked });
           ok(x.msg); sel = x.id; rerender();
         } catch (e) { err(e); }
       }));
@@ -2414,7 +2525,7 @@
           el('div', { class: 'field' }, el('label', null, T('Адрес панели')), url, el('span', { class: 'hint' }, T('Как в браузере, вместе с секретным путём (webBasePath), без /panel'))),
           el('div', { class: 'field' }, el('label', null, T('API-токен')), tok),
           el('div', { class: 'field' }, el('label', null, T('Адрес сервера для туннеля')), host, el('span', { class: 'hint' }, T('Пусто — как в ссылках 3x-ui: узел или адрес панели')))),
-        sw) };
+        managementVpnOption(vpn), sw) };
     };
     const out = el('div', { class: 'res hidden' });
     const say = (t, good) => { out.textContent = t; out.classList.remove('hidden'); out.classList.toggle('bad', !good); };
@@ -2603,20 +2714,20 @@
       const first = (r.tunnels.find((t) => !t.active) || {}).name;
       const sel = el('select', { class: 'input' }, r.tunnels.map((t) => el('option', { value: t.name, selected: t.name === first }, lab(t))));
       const mode = el('select', { class: 'input' });
-      const cnt = el('input', { class: 'input mono', value: '5', inputmode: 'numeric' });
+      const cnt = el('input', { class: 'input mono', value: '7', inputmode: 'numeric' });
       const act = el('input', { type: 'checkbox' });
       const fillMode = () => {
         const t = r.tunnels.find((x) => x.name === sel.value) || {};
-        replace(mode, el('option', { value: 'client' }, T('Только роутер (Jc, Jmin, Jmax) — любой туннель')),
-          t.server ? el('option', { value: 'server', selected: true }, T('Роутер и свой VPS (Jc…H4) — согласованно')) : null,
-          t.xui ? el('option', { value: 'xui', selected: !t.server }, T('Роутер и сервер 3x-ui (Jc…H4) — если клиент в подключении один')) : null);
+        replace(mode, el('option', { value: 'client', selected: true }, T('Только роутер (Jc, Jmin, Jmax) — любой туннель')),
+          t.server ? el('option', { value: 'server' }, T('Роутер и свой VPS (Jc…H4) — согласованно')) : null,
+          t.xui ? el('option', { value: 'xui' }, T('Роутер и сервер 3x-ui (Jc…H4) — если клиент в подключении один')) : null);
       };
       sel.addEventListener('change', fillMode); fillMode();
       const log = el('div', { class: 'out' + (r.log ? '' : ' hidden') });
       if (r.log) paint(log, r.log);
       const go = el('button', { class: 'btn primary', disabled: r.running }, icon('activity', 'sm'), r.running ? T('Подбор идёт…') : T('Подобрать'));
       go.addEventListener('click', async () => {
-        const pw = await promptPw(T('Подобрать параметры для ') + sel.value + '?', T('Туннель по очереди пробует наборы: на каждый — до полутора минут без связи по этому туннелю, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'));
+        const pw = await promptPw(T('Подобрать параметры для ') + sel.value + '?', T('Туннель по очереди пробует наборы: на время подбора связь через него может прерываться, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'));
         if (pw == null) return;
         try { ok(TM((await api('/api/tune/run', { tunnel: sel.value, mode: mode.value, count: cnt.value.trim(), active: act.checked, current: pw })).msg)); follow(); } catch (e) { err(e); }
       });

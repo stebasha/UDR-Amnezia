@@ -9,20 +9,20 @@
       const first = (r.tunnels.find((t) => !t.active) || {}).name;
       const sel = el('select', { class: 'input' }, r.tunnels.map((t) => el('option', { value: t.name, selected: t.name === first }, lab(t))));
       const mode = el('select', { class: 'input' });
-      const cnt = el('input', { class: 'input mono', value: '5', inputmode: 'numeric' });
+      const cnt = el('input', { class: 'input mono', value: '7', inputmode: 'numeric' });
       const act = el('input', { type: 'checkbox' });
       const fillMode = () => {
         const t = r.tunnels.find((x) => x.name === sel.value) || {};
-        replace(mode, el('option', { value: 'client' }, T('Только роутер (Jc, Jmin, Jmax) — любой туннель')),
-          t.server ? el('option', { value: 'server', selected: true }, T('Роутер и свой VPS (Jc…H4) — согласованно')) : null,
-          t.xui ? el('option', { value: 'xui', selected: !t.server }, T('Роутер и сервер 3x-ui (Jc…H4) — если клиент в подключении один')) : null);
+        replace(mode, el('option', { value: 'client', selected: true }, T('Только роутер (Jc, Jmin, Jmax) — любой туннель')),
+          t.server ? el('option', { value: 'server' }, T('Роутер и свой VPS (Jc…H4) — согласованно')) : null,
+          t.xui ? el('option', { value: 'xui' }, T('Роутер и сервер 3x-ui (Jc…H4) — если клиент в подключении один')) : null);
       };
       sel.addEventListener('change', fillMode); fillMode();
       const log = el('div', { class: 'out' + (r.log ? '' : ' hidden') });
       if (r.log) paint(log, r.log);
       const go = el('button', { class: 'btn primary', disabled: r.running }, icon('activity', 'sm'), r.running ? T('Подбор идёт…') : T('Подобрать'));
       go.addEventListener('click', async () => {
-        const pw = await promptPw(T('Подобрать параметры для ') + sel.value + '?', T('Туннель по очереди пробует наборы: на каждый — до полутора минут без связи по этому туннелю, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'));
+        const pw = await promptPw(T('Подобрать параметры для ') + sel.value + '?', T('Туннель по очереди пробует наборы: на время подбора связь через него может прерываться, замер скорости — 5 МБ трафика. В конце возвращается исходный набор. Лучший ставится только по кнопке «Применить».'));
         if (pw == null) return;
         try { ok(TM((await api('/api/tune/run', { tunnel: sel.value, mode: mode.value, count: cnt.value.trim(), active: act.checked, current: pw })).msg)); follow(); } catch (e) { err(e); }
       });

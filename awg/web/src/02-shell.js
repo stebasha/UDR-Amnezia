@@ -149,7 +149,7 @@
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
     replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
     replace($('#ver'), 'v' + ov.version);
-    replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.active || T('нет'))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
+    replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }
 
   // ===================================================================== маршрутизатор страниц

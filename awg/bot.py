@@ -268,6 +268,8 @@ def scr_main(chat):
             q.append("потери %s%%" % act["loss"])
         if q:
             lines.append("⏱ " + " · ".join(q))
+    elif ov.get("wan_fallback"):
+        lines.append("⚠️ Аварийный WAN: интернет временно идёт напрямую")
     else:
         lines.append("⛔ Активного канала нет: трафик PBR заблокирован (утечки нет)")
     for t in ov["tunnels"]:

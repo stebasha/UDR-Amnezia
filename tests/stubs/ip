@@ -13,7 +13,17 @@ case "$1 $2" in
                    else sed -i "/^default dev [^ ]* scope link metric $7\$/d" $f 2>/dev/null; echo "default dev $5 scope link metric $7" >> $f; fi
                    exit 0;;
   "route del") echo "$*" >> $S/routes-del.log; [ "$3 $4" = "default dev" ] && sed -i "/^default dev $5 /d" "$S/rt-${!#}" 2>/dev/null; exit 0;;
-  "-4 route") [ "$3" = show ] && cat "$S/rt-$5" 2>/dev/null; exit 0;;
+  "-4 route")
+    case "$3 $4" in
+      "show table") cat "$S/rt-$5" 2>/dev/null;;
+      "get 1.1.1.1") [ -f "$S/wan" ] && echo '1.1.1.1 via 192.0.2.1 dev eth3 table 201.eth3';;
+      "replace default")
+         f=$S/rt-${!#}
+         sed -i '/^default via .* metric 190$/d' "$f" 2>/dev/null
+         echo "default via $6 dev $8 proto 99 metric 190" >> "$f";;
+      "del default") sed -i '/^default via .* metric 190$/d' "$S/rt-${!#}" 2>/dev/null;;
+    esac
+    exit 0;;
   "-4 -o") [ "$3 $4" = "addr show" ] && echo "9: $6    inet 10.9.0.$(( ${#6} % 200 ))/32 scope global $6"; exit 0;;
   "-6 -o") [ "$3 $4" = "addr show" ] && [ -e "$S/v6/$6" ] && echo "9: $6    inet6 fd00::${#6}/128 scope global"; exit 0;;
   "-6 route")
@@ -21,13 +31,20 @@ case "$1 $2" in
     f=$S/rt6-${!#}
     case "$3 $4" in
       "show table") [ ! -f "$f" ] || cat "$f";;
+      "get 2606:4700:4700::1111") [ -f "$S/wan" ] && echo '2606:4700:4700::1111 via fe80::1 dev eth3 table 201.eth3';;
       "replace unreachable") grep -Fxq 'unreachable default metric 200' "$f" 2>/dev/null || echo 'unreachable default metric 200' >> "$f";;
       "replace default")
-         [ ! -e "$S/reject-route6/$6" ] || exit 2
-         sed -i '/^default dev /d' "$f" 2>/dev/null
-         echo "default dev $6 metric $8" >> "$f";;
+         if [ "$5" = via ]; then
+           sed -i '/^default via .* metric 190$/d' "$f" 2>/dev/null
+           echo "default via $6 dev $8 proto 99 metric 190" >> "$f"
+         else
+           [ ! -e "$S/reject-route6/$6" ] || exit 2
+           sed -i '/^default dev /d' "$f" 2>/dev/null
+           echo "default dev $6 metric $8" >> "$f"
+         fi;;
       "del default")
          if [ "$5" = dev ]; then sed -i "/^default dev $6 /d" "$f" 2>/dev/null
+         elif [ "$5" = proto ]; then sed -i '/^default via .* metric 190$/d' "$f" 2>/dev/null
          else sed -i '/^default dev /d' "$f" 2>/dev/null; fi;;
     esac
     exit 0;;

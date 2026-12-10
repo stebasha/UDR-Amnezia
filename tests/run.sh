@@ -18,7 +18,7 @@ rt(){
 }
 echo "== синтаксис"; bash -n "$INST" && echo "  install.sh: ok" || rc=1
 for f in "$ROOT"/awg/*.sh "$ROOT"/server/*.sh "$H"/*.sh; do bash -n "$f" || { echo "  синтаксическая ошибка: $f"; rc=1; }; done
-for t in t_failover t_role_swap t_guard t_fw t_misc t_backup t_notify t_vps t_routes t_tune t_lists t_sec t_subnets; do echo "== $t"; rt "$t" bash "$H/$t.sh" "$ROOT/awg" || rc=1; done
+for t in t_failover t_wan_fallback t_role_swap t_guard t_fw t_misc t_backup t_notify t_vps t_routes t_domain t_tune t_lists t_sec t_subnets; do echo "== $t"; rt "$t" bash "$H/$t.sh" "$ROOT/awg" || rc=1; done
 echo "== t_installer"; rt t_installer bash "$H/t_installer.sh" "$INST" || rc=1
 echo "== t_web (веб-панель)"
 python3 "$ROOT/tools/check-modules.py" | sed 's/^/  /' || rc=1

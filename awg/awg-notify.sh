@@ -71,6 +71,8 @@ extip() {
 }
 health() {   # $1=active $2=возраст handshake основного $3=запасного
   if ! systemctl is-active --quiet awg-failover; then echo "CRITICAL: сторож awg-failover не работает"
+  elif [ "$1" = none ] && grep -qx WAN_FALLBACK=1 "${STATEF:-${AWG_RUN:-/run}/awg-state}" 2>/dev/null; then
+    echo "DEGRADED: интернет временно идёт напрямую через аварийный WAN"
   elif [ "$1" = none ]; then echo "CRITICAL: нет AWG-маршрута в таблице PBR"
   elif [ "$1" != "$MAIN" ]; then echo "DEGRADED: работаем на запасном канале $1"
   elif [ -n "$BACKUP" ] && { [ "$3" -lt 0 ] || [ "$3" -gt 300 ]; }; then echo "DEGRADED: запасной канал не отвечает"
@@ -175,7 +177,11 @@ on_line() {
       title="✅ Возврат на канал ${l##* }"
       extra="PBR-трафик снова через ${l##* }."
       [ -n "$lastsw" ] && extra="$extra На запасном проработали: $(fd $((now - lastsw)))." ;;
-    *"оба канала не отвечают"*|*"единственный канал"*)
+    *"АВАРИЙНЫЙ WAN:"*)
+      echo "$now|both" >> "$evf"
+      title="⚠️ Аварийный выход через WAN"
+      extra="Все каналы недоступны. PBR-трафик временно идёт напрямую." ;;
+    *"все туннели не отвечают, прямой выход недоступен"*|*"оба канала не отвечают"*|*"единственный канал"*)
       [ -z "$rt" ] && [ $((now - last_both)) -lt 300 ] && return
       [ -z "$rt" ] && last_both=$now
       echo "$now|both" >> "$evf"

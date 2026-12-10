@@ -84,6 +84,17 @@ _CL = {"t": 0.0, "v": None}
 _CL_LOCK = threading.Lock()
 
 
+def api_client_routes(h, q):
+    e = env()
+    saved = dict(item.split(",", 1) for item in v_client_routes(e.get("CLIENT_ROUTES", "")).split())
+    devices = {mac: {"mac": mac, "ip": "", "name": "", "mode": mode} for mac, mode in saved.items()}
+    for ip, dev in leases().items():
+        mac = dev["mac"].lower()
+        if CLIENT_MAC.fullmatch(mac) and not ipaddress.ip_address(ip).is_global:
+            devices[mac] = {"mac": mac, "ip": ip, "name": dev["name"], "mode": saved.get(mac, "")}
+    return {"devices": sorted(devices.values(), key=lambda dev: (not bool(dev["mode"]), not bool(dev["name"]), dev["name"].lower(), dev["ip"]))}
+
+
 def api_clients(h, q):
     with _CL_LOCK:
         if _CL["v"] is None or time.time() - _CL["t"] > 5:

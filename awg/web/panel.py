@@ -32,4 +32,16 @@ from awgweb.server import *  # noqa: E402,F401,F403
 
 
 if __name__ == "__main__":
-    cli()
+    if len(sys.argv) > 1 and sys.argv[1] == "management-ssh":
+        # OpenSSH ProxyUseFdpass: stdout здесь Unix-сокет для передачи готового TCP fd.
+        import socket
+        import struct
+        try:
+            with management_socket((sys.argv[2], int(sys.argv[3]))) as tcp, socket.socket(fileno=1) as channel:
+                tcp.setblocking(True)
+                channel.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", tcp.fileno()))])
+        except (OSError, ValueError, IndexError) as ex:
+            print("SSH через VPN: %s" % ex, file=sys.stderr)
+            sys.exit(1)
+    else:
+        cli()

@@ -304,6 +304,11 @@ def main():
 
         s, j = a.post("/api/service", {"name": "awg-failover", "action": "disable"})
         check("сторож не выключается из панели", s == 400, j)
+        s, j = a.get("/api/client-routes")
+        check("маршруты устройств: DHCP-клиент доступен по IP и MAC", s == 200 and
+              any(d["ip"] == "192.168.1.20" and d["mac"] == "aa:bb:cc:dd:ee:20" for d in j["devices"]), j)
+        s, j = a.post("/api/settings", {"values": {"CLIENT_ROUTES": "aa:bb:cc:dd:ee:20,vpn aa:bb:cc:dd:ee:20,direct"}})
+        check("маршруты устройств: конфликт режимов отклонён", s == 400, j)
         s, j = a.post("/api/service", {"name": "sshd", "action": "restart"})
         check("чужие службы недоступны", s == 400, j)
 
@@ -313,6 +318,11 @@ def main():
         check("проверка домена выполняется", s == 200 and "Домен: youtube.com" in j["out"] and "TUN_DOMAINS" in j["out"], j)
         s, j = a.post("/api/tool", {"tool": "domain-check", "domain": "a.com; reboot"})
         check("проверка домена: имя проверяется", s == 400, j)
+        s, j = job(a, {"tool": "domain-check", "domain": "youtube.com", "mode": "route"})
+        check("проверка только маршрута пропускает HTTPS-пробы", s == 200 and "Маршрут IPv4" in j["out"]
+              and "Доступность" not in j["out"], j)
+        s, j = a.post("/api/tool", {"tool": "domain-check", "domain": "youtube.com", "mode": "unknown"})
+        check("проверка домена отклоняет неизвестный режим", s == 400, j)
         s, j = job(a, {"tool": "diagnose"}, 120)
         check("диагностика выполняется", s == 200 and j["done"] and len(j["out"]) > 100, j)
 
@@ -654,12 +664,13 @@ def main():
         # ---------- 1.5 (#13): свой VPS
         s, j = a.post("/api/vps", {"host": "x;reboot", "port": "22", "user": "root"})
         check("VPS: адрес проверяется", s == 400, j)
-        s, j = a.post("/api/vps", {"host": "", "port": "2222", "user": "root"})
+        s, j = a.post("/api/vps", {"host": "", "port": "2222", "user": "root", "via_vpn": True})
         vf = os.path.join(dd, "vps.env")
         check("VPS: настройки сохранены (600)", s == 200 and 'VPS_PORT="2222"' in open(vf).read() and oct(os.stat(vf).st_mode & 0o777) == "0o600", j)
         s, j = a.get("/api/vps")
         check("VPS: адрес по умолчанию из awg.env, ключа нет", s == 200 and j["host_default"] == "203.0.113.9" and j["port"] == "2222" and not j["key"]
               and isinstance(j["tunnels"], list), j)
+        check("VPS: галочка маршрута управления сохранена", j.get("via_vpn") is True, j)
         s, j = a.post("/api/vps/test", {})
         check("VPS: без ключа роутера — понятная причина", s == 200 and not j["ok"] and "нет ключа роутера" in j["msg"], j)
         s, j = a.post("/api/vps/run", {"action": "rotate-keys", "current": "wrong"})
@@ -736,11 +747,13 @@ def main():
         xe = open(os.path.join(dd, "xui.json")).read()
         check("3x-ui: панель сохранена (600), тот же ID", s == 200 and j["id"] == xpid == "p1" and "xui-token-123456" in xe
               and oct(os.stat(os.path.join(dd, "xui.json")).st_mode & 0o777) == "0o600", j)
-        s, j = a.post("/api/xui", {"url": "https://xui2.example.com:2053/abc", "token": "other-token-777", "label": "Швеция"})
+        s, j = a.post("/api/xui", {"url": "https://xui2.example.com:2053/abc", "token": "other-token-777", "label": "Швеция", "via_vpn": True})
         s, j = a.get("/api/xui")
         check("3x-ui: две панели, токены в браузер не отдаются, amneziawg-go v3 подходит",
               s == 200 and [p["id"] for p in j["panels"]] == ["p1", "p2"] and all(p["token_set"] for p in j["panels"])
               and "xui-token" not in json.dumps(j) and "other-token" not in json.dumps(j) and j["go_ok"], j)
+        check("3x-ui: маршрут управления хранится отдельно для каждого профиля",
+              j["panels"][1]["via_vpn"] is True and j["panels"][0]["via_vpn"] is False, j)
         s, j = a.post("/api/xui/test", {"id": "p1"})
         check("3x-ui: проверка подключения (3.10: settings объектом)", s == 200 and "подключений 3, из них AmneziaWG 2" in j["msg"], j)
         s, j = a.get("/api/xui/inbounds?panel=p1")

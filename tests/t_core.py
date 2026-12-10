@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Защитные функции панели без сервера: запись в файлы, которые читает bash (source), и проверки настроек."""
 import os, subprocess, sys, tempfile
+from unittest.mock import patch
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp(prefix="awgcore-")
 os.environ.update(DD=T, AWG_WEBD=os.path.join(T, "web"), AWG_RUN=T)
@@ -221,5 +222,20 @@ t1, t2 = SS.new("u1", "1.1.1.1"), SS.new("u2", "1.1.1.1")
 check("сеанс: обычный вход работает", SS.get(t1) and SS.get(t2))
 uu = C.load_users(); uu["u1"].update(C.hash_pw("pass-new-1")); uu.pop("u2"); C.save_users(uu)
 check("сеанс: пароль сменён или пользователь удалён в командной строке — сеансы недействительны", SS.get(t1) is None and SS.get(t2) is None)
+with patch.object(C, "state", return_value={"ACTIVE": "awgbackup", "WAN_FALLBACK": "0"}), \
+     patch.object(C.socket, "getaddrinfo", return_value=[(C.socket.AF_INET, C.socket.SOCK_STREAM, 0, "", ("203.0.113.5", 22))]), \
+     patch.object(C.socket, "socket") as socket_factory:
+    sock = C.management_socket(("vps.example.com", 22))
+    check("управление: TCP-сокет привязан к активному туннелю",
+          sock.setsockopt.call_args[0] == (C.socket.SOL_SOCKET, C.socket.SO_BINDTODEVICE, b"awgbackup\0")
+          and sock.connect.call_args[0] == (("203.0.113.5", 22),))
+with patch.object(C, "state", return_value={"ACTIVE": "awgbackup", "WAN_FALLBACK": "1"}), \
+     patch.object(C.socket, "socket") as socket_factory:
+    try:
+        C.management_socket(("vps.example.com", 22))
+        failed = False
+    except OSError:
+        failed = True
+    check("управление через VPN: при аварийном WAN запрос отклонён до подключения", failed and not socket_factory.called)
 print("core: %d ошибок" % len(FAILS))
 sys.exit(1 if FAILS else 0)

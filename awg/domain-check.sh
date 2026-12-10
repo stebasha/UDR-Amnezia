@@ -1,9 +1,10 @@
 #!/bin/bash
 # awg-domain-check: куда пойдёт домен и открывается ли он через туннель и напрямую.
-#   domain-check.sh example.com
+#   domain-check.sh example.com [route|compare]
 # Показывает: адреса домена (через DNS роутера и через DoH в туннеле), правила набора (TUN_DOMAINS / DIRECT_DOMAINS /
 # UI_DOMAINS), попали ли адреса в ipset, ответ HTTPS через активный туннель и через WAN, итог: «блокируется напрямую»,
 # «работает везде», «не работает и через туннель» и т.п. Ничего не меняет.
+iptables(){ command iptables -w 10 "$@"; }
 DD=${DD:-/data/awg}
 [ -r "$DD/awg.env" ] && . "$DD/awg.env"
 STATEF=${STATEF:-${AWG_RUN:-/run}/awg-state}
@@ -11,17 +12,108 @@ d=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z' | sed -E 's#^[a-z]+://##; s#[/:].*$##;
 if ! printf '%s' "$d" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$'; then
   echo "использование: domain-check.sh ДОМЕН (например youtube.com)"; exit 2
 fi
+mode=${2:-compare}; client=${3:-}; client=${client,,}
+case "$mode" in route|compare) ;; *) echo "режим проверки: route или compare"; exit 2;; esac
+if [ -n "$client" ] && [[ ! $client =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]; then
+  echo "неверный MAC устройства"; exit 2
+fi
 c_ok(){ echo "OK     $*"; }; c_warn(){ echo "WARN   $*"; }; c_fail(){ echo "FAIL   $*"; }; c_info(){ echo "       $*"; }
 
 # домен попадает под правило, если совпадает с элементом списка или является его поддоменом
 match(){ local x; for x in $2; do x=${x#.}; [ "$1" = "$x" ] && return 0; case "$1" in *."$x") return 0;; esac; done; return 1; }
 
-active=$(sed -n 's/^ACTIVE=//p' "$STATEF" 2>/dev/null)
-[ -z "$active" ] && [ -n "${TABLE:-}" ] && active=$(ip -4 route show table "$TABLE" 2>/dev/null | awk '/^default dev awg/{print $3; exit}')
+active=""
+[ -n "${TABLE:-}" ] && active=$(ip -4 route show table "$TABLE" 2>/dev/null | awk '/^default dev awg/{print $3; exit}')
+[ -n "${TABLE:-}" ] || active=$(sed -n 's/^ACTIVE=//p' "$STATEF" 2>/dev/null)
 wan=${WANIF:-$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')}
 
 echo "Домен: $d"
 echo "Активный туннель: ${active:-нет}, WAN: ${wan:-?}"
+echo
+
+loc=$(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | sort -u)
+rules=$(iptables -t mangle -S AWG_DIRECT_POST 2>/dev/null)
+in_set(){ ipset test "$1" "$2" >/dev/null 2>&1; }
+# AWG_KEEP — list:set. В userspace ipset test для него проверяет имя набора, а не адрес.
+keep_sets=$(ipset save AWG_KEEP 2>/dev/null | awk '$1=="add" && $2=="AWG_KEEP" {print $3}')
+in_keep(){
+  local set
+  for set in $keep_sets; do in_set "$set" "$1" && return 0; done
+  return 1
+}
+in_direct_subnet(){
+  awk -v ip="$1" -v client="${2:-}" '
+    function number(ip, a) {split(ip,a,"."); return ((a[1]*256+a[2])*256+a[3])*256+a[4]}
+    $1=="-A" {
+      dest=""; mac=""
+      for (i=3; i<NF; i++) {
+        if ($i=="-d") dest=$(i+1)
+        if ($i=="--mac-source") mac=tolower($(i+1))
+      }
+      if (dest=="" || mac!=client) next
+      split(dest, cidr, "/"); size=2^(32-(cidr[2]==""?32:cidr[2]))
+      if (int(number(ip)/size)==int(number(cidr[1])/size)) { matched=1; exit }
+    }
+    END {exit !matched}' <<< "$rules"
+}
+path_for_pbr(){
+  local a=$1 mark=${MARK%%/*} why="маршрут PBR" iface
+  if [ -n "$client_mode" ]; then
+    if in_direct_subnet "$a" "$client"; then
+      mark=0; why="локальный адрес устройства"
+    elif [ "$client_mode" = direct ]; then
+      mark=0; why="маршрут устройства напрямую"
+    else
+      why="весь интернет-трафик устройства через VPN"
+    fi
+  elif in_direct_subnet "$a"; then
+    mark=0; why="подсеть напрямую"
+  elif [[ $rules == *"--match-set AWG_DIRECT dst"* ]] && in_set AWG_DIRECT "$a"; then
+    mark=0; why="домен напрямую"
+  elif in_keep "$a"; then
+    why="явный маршрут через туннель"
+  elif [[ $rules == *"--match-set AWG_GEO dst"* ]] && in_set AWG_GEO "$a"; then
+    mark=0; why="страна из GeoIP-исключений"
+  elif [[ $rules == *"! --match-set AWG_LIST dst"* ]] && ! in_set AWG_LIST "$a"; then
+    mark=0; why="адрес вне списка заблокированного"
+  fi
+  iface=$(ip -4 route get "$a" mark "$mark" 2>/dev/null | awk 'NR==1{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
+  case "$iface" in
+    awg*) c_ok "$a → через туннель $iface ($why)";;
+    "") c_warn "$a → маршрут недоступен ($why)";;
+    "$wan")
+      if [ "$mark" = 0 ]; then
+        c_info "$a → напрямую через $iface ($why)"
+      elif grep -qx WAN_FALLBACK=1 "$STATEF" 2>/dev/null; then
+        c_warn "$a → напрямую через $iface (аварийный выход через WAN)"
+      else
+        c_warn "$a → ядро выбрало WAN для метки PBR; проверьте правила PBR и Kill Switch"
+      fi;;
+    *) c_info "$a → интерфейс $iface ($why)";;
+  esac
+}
+client_mode=""
+if [ -n "$client" ]; then
+  client_mode=$(awk -v mac="$client" '$0 ~ / -j MARK --set-xmark / {
+    for(i=3;i<NF;i++) if($i=="--mac-source" && tolower($(i+1))==mac)
+      {print ($NF ~ /^0x0\// ? "direct" : "vpn"); exit}
+  }' <<< "$rules")
+fi
+if [ -n "$client_mode" ]; then
+  echo "== Маршрут IPv4 для устройства $client"
+else
+  [ -z "$client" ] || c_warn "для этого устройства ручной маршрут в ядре не найден"
+  echo "== Маршрут IPv4 для устройства под основным PBR"
+fi
+if [ -z "$loc" ]; then
+  c_warn "DNS роутера не вернул IPv4-адресов"
+elif [[ ${MARK:-} =~ ^0x[0-9a-fA-F]+(/[0-9a-fA-Fx]+)?$ ]]; then
+  for a in $loc; do path_for_pbr "$a"; done
+else
+  c_warn "основная метка PBR не настроена"
+fi
+c_info "Оценка по DNS и текущим правилам роутера. Для устройства с другим профилем UniFi или DNS маршрут может отличаться."
+[ "$mode" = route ] && exit 0
 echo
 
 echo "== Правила набора"
@@ -33,7 +125,7 @@ if [ "${UI_FIX:-no}" = yes ] && match "$d" "${UI_DOMAINS:-ui.com}"; then c_info 
 echo
 
 echo "== Адреса"
-loc=$(getent ahostsv4 "$d" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
+loc=$(printf '%s' "$loc" | tr '\n' ' ')
 if [ -n "$loc" ]; then c_ok "DNS роутера: $loc"; else c_warn "DNS роутера не вернул IPv4-адресов"; fi
 tun_ips=""
 if [ -n "$active" ]; then
@@ -76,17 +168,13 @@ t_ok=0; w_ok=0
 [ -n "${w_code:-}" ] && [ "${w_code:-000}" != 000 ] && w_ok=1
 echo "== Итог"
 if [ $t_ok = 1 ] && [ $w_ok = 0 ]; then
-  echo "Напрямую не открывается, через туннель — да."
-  [ $rule = direct ] && echo "Домен в DIRECT_DOMAINS: уберите его оттуда, иначе клиенты под PBR его не откроют."
-  [ $rule = none ] && echo "Устройствам вне PBR он недоступен. Чтобы открывался у всех: добавьте в «Домены через туннель» (TUN_DOMAINS)."
+  echo "HTTPS ответил через туннель. Через WAN ответа нет."
   exit 0
 elif [ $t_ok = 1 ] && [ $w_ok = 1 ]; then
   echo "Открывается и через туннель, и напрямую."
-  [ $rule = tun ] && echo "Через туннель его можно не пускать (если не нужна смена страны): уберите из TUN_DOMAINS."
   exit 0
 elif [ $t_ok = 0 ] && [ $w_ok = 1 ]; then
-  echo "Через туннель не открывается, напрямую — да: сайт может блокировать адрес VPS или страну сервера."
-  echo "Если сайт должен идти мимо туннеля — добавьте его в «Домены напрямую» (DIRECT_DOMAINS)."
+  echo "HTTPS ответил через WAN. Через туннель ответа нет."
   exit 1
 else
   if [ -z "$loc$tun_ips" ]; then echo "Домен не резолвится: проверьте имя."; else echo "Не открывается ни через туннель, ни напрямую: сайт недоступен или не отвечает по HTTPS."; fi

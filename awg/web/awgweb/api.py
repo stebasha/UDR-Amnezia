@@ -235,6 +235,8 @@ def api_settings_set(h, d):
     m = dict(e, **upd)
     if m.get("LISTS_MODE") == "geoip" and not m.get("GEO_COUNTRIES", "").strip():
         raise ValueError("для GeoIP укажите страны, которые идут напрямую (например: ru cn by kz)")
+    if upd.get("CLIENT_ROUTES") and (not e.get("TABLE") or not e.get("MARK") or not shutil.which("ip6tables")):
+        raise ValueError("для маршрутов устройств нужны основной PBR и ip6tables")
     if m.get("SEC_GEO_PORTS", "").strip() and not m.get("SEC_GEO_ALLOW", "").strip():
         raise ValueError("для портов «только из разрешённых стран» укажите страны (например: ru)")
     changed = {k: v for k, v in upd.items() if e.get(k, DEFAULTS.get(k, "")) != v}
@@ -276,6 +278,8 @@ def api_service(h, d):
     if u == "awg-ha" and a != "disable" and not os.path.exists(HA_F):
         raise ValueError("сначала настройте брокер MQTT (Настройки → Home Assistant)")
     with LOCK:
+        if u == "awg-guard" and a == "disable" and env().get("CLIENT_ROUTES"):
+            raise ValueError("сначала снимите ручные маршруты устройств")
         if a == "restart":
             rc, out = run(["systemctl", "restart", u], timeout=60)
         elif a == "enable":
@@ -316,8 +320,14 @@ def api_tool(h, d):
         dom = v_domains(str(d.get("domain", "")))
         if not dom or " " in dom:
             raise ValueError("укажите один домен")
-        h.act("tool", {k: dom})
-        return {"job": JOBS.start(k + dom, [os.path.join(DD, "domain-check.sh"), dom], 120)}
+        mode = d.get("mode", "compare")
+        if mode not in ("route", "compare"):
+            raise ValueError("режим проверки: маршрут или доступность")
+        client = str(d.get("client", "")).lower()
+        if client and not CLIENT_MAC.fullmatch(client):
+            raise ValueError("неверный MAC устройства")
+        h.act("tool", {k: dom, "mode": mode, "client": client})
+        return {"job": JOBS.start(k + mode + dom + client, [os.path.join(DD, "domain-check.sh"), dom, mode, client], 120)}
     if k == "speedtest":
         mb = int(d.get("mb", 10)) if str(d.get("mb", "10")).isdigit() else 10
         if mb not in (5, 10, 25, 50, 100):

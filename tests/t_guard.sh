@@ -91,6 +91,25 @@ printf 'SEC_PROTECT=yes\n' >> $DD/awg.env
 bash "$COMP/guard.sh" run > /dev/null 2>&1 & GP=$!; sleep 13; kill -TERM $GP; wait $GP 2>/dev/null
 ck "защита входящих: сторож запускает сверку sec.sh (SEC_PROTECT=yes)" 'grep -qx ensure "$T/sec.calls"'
 rm -f "$DD/sec.sh"
+printf '\nCLIENT_ROUTES="aa:bb:cc:dd:ee:20,vpn aa:bb:cc:dd:ee:41,direct"\nLEAK_GUARD=no\nLEAK_V6=block\n' >> "$DD/awg.env"
+$G apply
+ck "маршрут устройства: VPN ставит основную метку, прямой очищает её" 'iptables -t mangle -S AWG_DIRECT_POST | grep -q "ee:20 .*MARK --set-xmark 0x6a0000/0x7f0000" && iptables -t mangle -S AWG_DIRECT_POST | grep -q "ee:41 .*MARK --set-xmark 0x0/0x7f0000"'
+ck "ручные маршруты завершают цепочку до исключений и GeoIP" 'iptables -t mangle -S AWG_DIRECT_POST | awk "/ee:20 .* -j RETURN$/{seen=1} /ee:20 .* -j MARK/{seen=0} /--match-set AWG_GEO dst/{exit !seen} END{if (!seen) exit 1}"'
+ck "у клиента только VPN выход в WAN заблокирован даже без общего LEAK_GUARD" 'iptables -S AWG_GUARD | grep -q "ee:20 .*! -o awg+ -j DROP" && ip6tables -S AWG_GUARD | grep -q "ee:20 .*REJECT"'
+ck "локальный IPv4 для VPN-клиента исключён из правила" 'iptables -S AWG_GUARD | grep -q "ee:20 .* -d 192.168.0.0/16 -j RETURN"'
+printf 'LEAK_V6=route\n' >> "$DD/awg.env"
+$G apply
+printf 'WAN_FALLBACK=1\n' > "$AWG_RUN/awg-state"
+printf 'LEAK_GUARD=yes\n' >> "$DD/awg.env"
+$G apply
+ck "аварийный WAN снимает блокировку только для основного маршрута" 'iptables -S AWG_GUARD | grep -q "ee:20 .* -j RETURN" && ! iptables -S AWG_GUARD | grep -q "ee:20 .*! -o awg+" && ! iptables -S AWG_GUARD | grep -q "0x6a0000/0x7e0000.*DROP" && iptables -S AWG_GUARD | grep -q "0x6c0000/0x7e0000.*DROP"'
+rm -f "$AWG_RUN/awg-state"
+printf 'LEAK_GUARD=no\n' >> "$DD/awg.env"
+$G apply
+ck "IPv6 помечается для VPN, при отсутствии маршрута WAN заблокирован" 'ip6tables -t mangle -S AWG_DIRECT_POST | grep -q "ee:20 .*MARK --set-xmark 0x6a0000/0x7f0000" && ip6tables -S AWG_GUARD | grep -q "ee:20 .*! -o awg+ -j DROP"'
+printf 'CLIENT_ROUTES=""\n' >> "$DD/awg.env"
+$G apply
+ck "отмена ручной политики удаляет правила устройств" '! iptables -t mangle -S AWG_DIRECT_POST | grep -q mac-source && ! ip6tables -t mangle -S PREROUTING | grep -q AWG_DIRECT_POST'
 $G remove
 ck "remove: цепочек нет" '! iptables -S FORWARD | grep -q AWG_GUARD && ! iptables -t mangle -S PREROUTING | grep -q AWG_ && ! ip6tables -S FORWARD | grep -q AWG_GUARD && ! iptables -t nat -S PREROUTING | grep -q AWG_ && ! iptables -S FORWARD | grep -q AWG_DNS'
 echo "guard: провалов $fails"; rm -rf $T; exit $fails

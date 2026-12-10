@@ -12,6 +12,7 @@
 #  - падение активного (FAIL_MAX проверок подряд) → переход на первый живой по приоритету;
 #  - возврат на более приоритетный: он должен быть жив и «здоров» RECOVER_SEC секунд подряд;
 #  - качество (QUALITY=yes): потери/задержка активного хуже порога QUALITY_FAILS проб подряд → переход на здоровый;
+#  - если не отвечает ни один канал, FAILOVER_WAN=yes разрешает временный выход через WAN;
 #  - ручное управление: /run/awg-force (awgctl switch / awgctl auto);
 #  - события пишутся в events.log (epoch|тип|текст), состояние — в /run/awg-state.
 # Параметры: /data/awg/awg.env (создаёт awg-detect.sh).
@@ -123,6 +124,7 @@ INTERVAL=${INTERVAL:-5}                   # секунд между провер
 RECHECK_AFTER=${RECHECK_AFTER:-120}       # более приоритетный канал не отвечает столько секунд — проверять его реже:
 RECHECK_SLOW=${RECHECK_SLOW:-30}          #   раз в столько секунд,
 RECHECK_MAX=${RECHECK_MAX:-60}            #   а после 10 минут — раз в столько
+FAILOVER_WAN=${FAILOVER_WAN:-yes}
 FAIL_MAX=${FAIL_MAX:-3}                   # сбоев подряд до переключения
 SIM=${SIM:-/tmp/awg-sim-down}             # флаг имитации падения основного канала
 FORCEF=${FORCEF:-${AWG_RUN:-/run}/awg-force}
@@ -381,9 +383,74 @@ set_active(){
   return "$rc"
 }
 
-cleanup(){  # cleanup [all] — убрать маршруты туннелей; blackhole остаётся (kill switch на время перезапуска), all — и его
+WAN_METRIC=190
+wan_active=0
+# Публикуем WAN только с действующим обычным маршрутом ядра. Сохраняем blackhole с худшей метрикой.
+wan_route(){
+  local family=$1 gateway="" dev="" token dest=1.1.1.1 result
+  local -a route
+  [ "$family" != -6 ] || dest=2606:4700:4700::1111
+  # UniFi может хранить обычный WAN в отдельной таблице (например 201.eth3), без default в main.
+  result=$(ip "$family" route get "$dest" mark 0 2>/dev/null) || return 1
+  read -r -a route <<< "$result"
+  for ((token=1; token<${#route[@]}-1; token++)); do
+    case "${route[$token]}" in via) gateway=${route[$((token+1))]};; dev) dev=${route[$((token+1))]};; esac
+  done
+  case "$dev" in ""|awg*|wg*|tun*|br*|lo) return 1;; esac
+  route=(default)
+  [ -z "$gateway" ] || route+=(via "$gateway")
+  route+=(dev "$dev")
+  [ -z "$gateway" ] || route+=(onlink)
+  ip "$family" route replace "${route[@]}" proto 99 metric "$WAN_METRIC" table "$TABLE" 2>/dev/null
+}
+remove_wan(){
+  ip -4 route del default proto 99 metric "$WAN_METRIC" table "$TABLE" 2>/dev/null
+  ip -6 route del default proto 99 metric "$WAN_METRIC" table "$TABLE" 2>/dev/null
+  return 0
+}
+cleanup_tunnels(){
   local j
-  for j in "${TUNS[@]}"; do ip route del default dev "$j" table "$TABLE" 2>/dev/null; ip -6 route del default dev "$j" table "$TABLE" 2>/dev/null; done
+  for j in "${TUNS[@]}"; do
+    ip route del default dev "$j" table "$TABLE" 2>/dev/null
+    ip -6 route del default dev "$j" table "$TABLE" 2>/dev/null
+  done
+  return 0
+}
+
+update_wan(){
+  [ "$FAILOVER_WAN" = yes ] || return 1
+  if ! wan_route -4; then
+    remove_wan
+    wan_active=0
+    return 1
+  fi
+  if [ "$V6" = 1 ]; then
+    wan_route -6 || ip -6 route del default proto 99 metric "$WAN_METRIC" table "$TABLE" 2>/dev/null
+  fi
+  if [ "$wan_active" = 0 ]; then
+    cleanup_tunnels
+    ct_flush "${TUNS[$idx]}"
+    wan_active=1
+    log "АВАРИЙНЫЙ WAN: все туннели недоступны, PBR-трафик идёт напрямую"
+    ev wan "все туннели недоступны, прямой выход через WAN"
+    write_state
+  fi
+  return 0
+}
+
+return_from_wan(){
+  [ "$wan_active" = 1 ] || return 0
+  remove_wan
+  wan_active=0
+  log "ВОЗВРАТ с аварийного WAN на $1"
+  ev wan-return "возврат с WAN на $1"
+  write_state
+}
+
+cleanup(){  # cleanup [all] — убрать маршруты туннелей; blackhole остаётся (kill switch на время перезапуска), all — и его
+  cleanup_tunnels
+  remove_wan
+  rm -f -- "$STATEF"
   [ "$1" = all ] && { ip route del blackhole default metric 200 table "$TABLE" 2>/dev/null; v6_off; }
   return 0
 }
@@ -392,8 +459,9 @@ STATE_LAST=""; STATE_T=0
 write_state(){
   # файл переписывается (mv — отдельный процесс), только если состояние изменилось или прошло 10 с: UPDATED служит
   # «сердцебиением» для панели, awgctl и метрик (тревога — при возрасте больше 30–60 с)
-  local i EPOCH_NOW body; epoch EPOCH_NOW
-  body="ACTIVE=${TUNS[$idx]}"$'\n'"FORCED=$forced"$'\n'
+  local i EPOCH_NOW body active_name=${TUNS[$idx]}; epoch EPOCH_NOW
+  [ "$wan_active" != 1 ] || active_name=""
+  body="ACTIVE=$active_name"$'\n'"FORCED=$forced"$'\n'"WAN_FALLBACK=$wan_active"$'\n'
   body+="TUNNELS=\"${TUNS[*]}\""$'\n'"ROUTE=$ROUTE"$'\n'"RAIL=${RAIL_IF:-}"$'\n'"TABLE=$TABLE"$'\n'"V6=$V6"$'\n'
   for i in "${TUNS[@]}"; do body+="LOSS_$i=${QLOSS[$i]:-}"$'\n'"RTT_$i=${QRTT[$i]:-}"$'\n'"QMETH_$i=${QMETH[$i]:-}"$'\n'"DNS_$i=${DNSOK[$i]:-}"$'\n'; done
   [ "$body" = "$STATE_LAST" ] && [ $((EPOCH_NOW - STATE_T)) -lt 10 ] && [ -f "$STATEF" ] && return 0
@@ -427,8 +495,10 @@ index_of(){ local k; for k in "${!TUNS[@]}"; do [ "${TUNS[$k]}" = "$1" ] && { ec
 # дальше шёл обычный цикл) — systemd ждал 90 с и убивал его
 STOP=""
 trap 'STOP=1' INT TERM
-stop_now(){ cleanup; log "остановка: маршруты туннелей убраны, blackhole оставлен (трафик PBR блокируется)"; ev stop "сторож остановлен"; rm -f "$STATEF"; exit 0; }
+stop_now(){ cleanup; log "остановка: маршруты туннелей убраны, blackhole оставлен (трафик PBR блокируется)"; ev stop "сторож остановлен"; exit 0; }
 
+remove_wan
+rm -f -- "$STATEF"
 # kill switch сразу, ещё до паузы и проверок: пока маршрута в туннель нет, трафик PBR не уйдёт в WAN
 ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null
 # после загрузки роутера даём UniFi 30 с собрать свои правила и таблицы
@@ -485,6 +555,7 @@ operation_route_ok(){
 }
 
 restore_route(){
+  if [ "$wan_active" = 1 ]; then cleanup_tunnels; return; fi
   if ! set_active "$idx" || { link_up "${TUNS[$idx]}" && ! operation_route_ok "${TUNS[$idx]}"; }; then
     log "не удалось восстановить маршрут через ${TUNS[$idx]}; сторож повторит попытку"
   fi
@@ -551,6 +622,7 @@ apply_operation(){
     result="активен $target (выбран вручную)"
     ev force "ручное переключение на $target"
   fi
+  return_from_wan "$target"
   [ "$old" != "$target" ] && ct_flush "$old"
   fails=0; qbad=0; both_flag=0; epoch last_sw
   local k
@@ -599,6 +671,29 @@ while true; do
     fi
   fi
 
+  if [ "$wan_active" = 1 ]; then
+    # Возвращаемся сразу на первый доступный туннель. Между проверками WAN остаётся доступен.
+    recovery=-1
+    for k in "${!TUNS[@]}"; do
+      link_up "${TUNS[$k]}" && check "${TUNS[$k]}" fresh || continue
+      if set_active "$k" && operation_route_ok "${TUNS[$k]}"; then
+        recovery=$k
+        break
+      fi
+      cleanup_tunnels
+    done
+    if [ -n "$STOP" ]; then stop_now; fi
+    if [ "$recovery" -ge 0 ]; then
+      idx=$recovery; fails=0; both_flag=0; qbad=0; epoch last_sw
+      return_from_wan "${TUNS[$idx]}"
+    else
+      update_wan
+      write_state
+      sleep "$INTERVAL" & wait $!
+      continue
+    fi
+  fi
+
   # ---- ручное управление ----
   if [ -s "$FORCEF" ]; then
     f=$(head -n1 "$FORCEF" | tr -d ' \r')
@@ -637,9 +732,10 @@ while true; do
       else log "ПЕРЕКЛЮЧЕНИЕ на запасной канал ${TUNS[$cand]}"; switch_to $cand switch "$active не отвечает, переход на ${TUNS[$cand]}"; fi
     elif [ $both_flag -eq 0 ]; then
       both_flag=1
-      if [ "$N" -gt 1 ]; then log "оба канала не отвечают, остаюсь на $active (трафик по PBR блокируется)"
-      else log "единственный канал $active не отвечает (трафик по PBR блокируется)"; fi
       ev both "все каналы не отвечают"
+      if ! update_wan; then log "все туннели не отвечают, прямой выход недоступен или выключен"; fi
+    else
+      update_wan
     fi
   elif [ -z "$forced" ] && [ "$idx" -gt 0 ]; then
     # ---- возврат на более приоритетный ----
@@ -695,7 +791,7 @@ while true; do
     fi
   fi
 
-  set_active "$idx"
+  [ "$wan_active" = 1 ] || set_active "$idx"
   # UniFi пересоздал профиль-«рельсу» с другой меткой или таблицей: сторож работает со старыми — предупредить один раз
   if [ -n "$RAIL_IF" ] && [ $(( now - ${last_drift:-0} )) -ge 60 ]; then
     last_drift=$now
