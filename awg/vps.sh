@@ -61,7 +61,7 @@ valid(){
   MGMT_OPTS=()
   if [ "${VPS_VIA_VPN:-no}" = yes ]; then
     export DD
-    MGMT_OPTS=(-o ProxyUseFdpass=yes -o 'ProxyCommand=exec python3 "$DD/web/panel.py" management-ssh %h %p')
+    MGMT_OPTS=(-o ProxyUseFdpass=yes -o 'ProxyCommand=python3 "$DD/web/panel.py" management-ssh %h %p')
   fi
   SSHO=("${MGMT_OPTS[@]}" -p "$VPS_PORT" -i "$RKEY" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts")
   SCPO=("${MGMT_OPTS[@]}" -q -P "$VPS_PORT" -i "$RKEY" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts")
