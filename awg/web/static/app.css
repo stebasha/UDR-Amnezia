@@ -320,6 +320,8 @@ textarea.input.tall { min-height: 340px; }
   .top .host { display: none; }
   .top .mobile-nav { display: inline-flex; height: 40px; }
   .top .actions .btn, .top .avatar { min-height: 36px; }
+  .top .pill { min-width: 30px; min-height: 36px; justify-content: center; }
+  .top .status-label { display: none; }
   .side { display: none; position: fixed; top: var(--top); left: 0; width: min(320px, 100%); height: auto; max-height: calc(100dvh - var(--top)); box-shadow: var(--shadow-lg); z-index: 30; }
   .side.open { display: flex; }
   .side .nav { justify-content: flex-start; min-height: 44px; }
@@ -442,11 +444,6 @@ details.fgroup[open] > summary { margin-bottom: 12px; }
 .out .empty { padding: 40px 0; }
 .langsw { font-weight: 650; font-size: 12px; letter-spacing: .4px; width: auto; padding: 0 9px; }
 
-@media (max-width: 640px) {
-  .side { justify-content: flex-start; overflow-x: auto; scrollbar-width: none; gap: 2px; }
-  .side::-webkit-scrollbar { display: none; }
-  .side .nav { flex: 0 0 auto; min-width: 68px; }
-}
 .blist { margin: 6px 0; padding-left: 18px; }
 
 /* ---------- безопасность (1.10) */

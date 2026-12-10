@@ -284,6 +284,7 @@
     for (const b of buttons || []) ft.appendChild(b);
     if (!(buttons || []).length) ft.remove();
     bg.appendChild(m);
+    bg.addEventListener('dismiss-dialog', close);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg && !opts.sticky) close(); });
     document.addEventListener('keydown', keys);
     document.body.appendChild(bg);
@@ -306,7 +307,8 @@
   function promptPw(title, text) {
     return new Promise((res) => {
       let done = false;
-      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+        'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
       const go = () => { done = true; m.close(); res(inp.value); };
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
       const m = modal(title, el('div', null, text ? el('p', null, text) : null, el('div', { class: 'field' }, el('label', null, T('Пароль от этой веб-панели (тот же, что при входе)')), inp)), [
@@ -317,7 +319,8 @@
   }
   // ===================================================================== перезагрузка роутера
   function rebootDialog() {
-    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+      'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
     const go = el('button', { class: 'btn danger' }, icon('power', 'sm'), T('Перезагрузить'));
     const run = () => busy(go, async () => {
       if (!pw.value) { err(T('Введите текущий пароль')); pw.focus(); return; }
@@ -366,6 +369,8 @@
   // ===================================================================== вход
   function showLogin(setup) {
     stopTimers();
+    S.csrf = '';
+    Array.from(document.querySelectorAll('.modal-bg')).reverse().forEach((bg) => bg.dispatchEvent(new Event('dismiss-dialog')));
     const app = $('#app');
     app.className = '';
     const u = el('input', { class: 'input', id: 'lu', autocomplete: 'username', value: 'admin', autocapitalize: 'off', spellcheck: 'false' });
@@ -489,7 +494,12 @@
     if (!host) return;
     replace(host, icon('router', 'sm'), el('span', { class: 'hn' }, ov.host));
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
-    replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
+    const status = $('#gstat');
+    let pill = status.querySelector('a');
+    if (!pill) { pill = el('a', { href: '#/overview' }); status.appendChild(pill); }
+    pill.className = 'pill ' + lv[0];
+    pill.setAttribute('aria-label', lv[1]);
+    replace(pill, el('span', { class: 'dot ' + lv[0] }), el('span', { class: 'status-label' }, lv[1]));
     replace($('#ver'), 'v' + ov.version);
     replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }
@@ -1357,7 +1367,9 @@
     const gauges = el('div', { class: 'grid g-gauge' });
     const checks = el('div', { class: 'checks' });
     const cpuC = el('div', { class: 'chart-wrap sm' }), memC = el('div', { class: 'chart-wrap sm' }), tC = el('div', { class: 'chart-wrap sm' }), ctC = el('div', { class: 'chart-wrap sm' });
-    const disks = el('div'), procs = el('div'), info = el('div');
+    const disks = el('div', { class: 'tbl-wrap', tabindex: 0, role: 'region', 'aria-label': T('Диски') });
+    const procs = el('div', { class: 'tbl-wrap', tabindex: 0, role: 'region', 'aria-label': T('Процессы: больше всего памяти') });
+    const info = el('div');
     add(main, [head(T('Роутер'), el('button', { class: 'btn', onclick: () => load() }, icon('refresh', 'sm'), T('Обновить')), rebootBtn()),
       gauges, el('div', { class: 'spacer' }),
       el('div', { class: 'grid g-2' },

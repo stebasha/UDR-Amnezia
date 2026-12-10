@@ -109,7 +109,11 @@ def main():
                         expect(page.locator("main h1").first).to_be_visible()
                         page.wait_for_timeout(350)
                         width = page.evaluate("document.documentElement.scrollWidth")
-                        check("320 px: %s помещается по ширине" % path, width <= 321, width)
+                        overflow = [] if width <= 321 else page.evaluate("""() => [...document.querySelectorAll('header *, main *')]
+                            .filter(el => el.getBoundingClientRect().right > 321 && !el.closest('.tbl-wrap, .tabs'))
+                            .map(el => [el.tagName, el.getAttribute('class'), Math.round(el.getBoundingClientRect().right)])
+                            .sort((a, b) => b[2] - a[2]).slice(0, 5)""")
+                        check("320 px: %s помещается по ширине" % path, width <= 321, (width, overflow))
                 finally:
                     page.set_viewport_size({"width": 1280, "height": 800})
             step("мобильная навигация", narrow_screen)

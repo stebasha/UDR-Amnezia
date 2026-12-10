@@ -1,6 +1,7 @@
   // ===================================================================== перезагрузка роутера
   function rebootDialog() {
-    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+      'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
     const go = el('button', { class: 'btn danger' }, icon('power', 'sm'), T('Перезагрузить'));
     const run = () => busy(go, async () => {
       if (!pw.value) { err(T('Введите текущий пароль')); pw.focus(); return; }
@@ -49,6 +50,8 @@
   // ===================================================================== вход
   function showLogin(setup) {
     stopTimers();
+    S.csrf = '';
+    Array.from(document.querySelectorAll('.modal-bg')).reverse().forEach((bg) => bg.dispatchEvent(new Event('dismiss-dialog')));
     const app = $('#app');
     app.className = '';
     const u = el('input', { class: 'input', id: 'lu', autocomplete: 'username', value: 'admin', autocapitalize: 'off', spellcheck: 'false' });
@@ -172,7 +175,12 @@
     if (!host) return;
     replace(host, icon('router', 'sm'), el('span', { class: 'hn' }, ov.host));
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
-    replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
+    const status = $('#gstat');
+    let pill = status.querySelector('a');
+    if (!pill) { pill = el('a', { href: '#/overview' }); status.appendChild(pill); }
+    pill.className = 'pill ' + lv[0];
+    pill.setAttribute('aria-label', lv[1]);
+    replace(pill, el('span', { class: 'dot ' + lv[0] }), el('span', { class: 'status-label' }, lv[1]));
     replace($('#ver'), 'v' + ov.version);
     replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }

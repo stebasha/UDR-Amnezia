@@ -280,6 +280,7 @@
     for (const b of buttons || []) ft.appendChild(b);
     if (!(buttons || []).length) ft.remove();
     bg.appendChild(m);
+    bg.addEventListener('dismiss-dialog', close);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg && !opts.sticky) close(); });
     document.addEventListener('keydown', keys);
     document.body.appendChild(bg);
@@ -302,7 +303,8 @@
   function promptPw(title, text) {
     return new Promise((res) => {
       let done = false;
-      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+        'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
       const go = () => { done = true; m.close(); res(inp.value); };
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
       const m = modal(title, el('div', null, text ? el('p', null, text) : null, el('div', { class: 'field' }, el('label', null, T('Пароль от этой веб-панели (тот же, что при входе)')), inp)), [
