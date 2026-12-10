@@ -1073,7 +1073,7 @@
       [el('button', { class: 'btn', onclick: () => m.close() }, T('Отмена')), el('button', { class: 'btn primary', onclick: save }, T('Сохранить'))]);
   }
   function tunnelTest(t) {
-    const body = el('div', null, el('div', { class: 'row' }, el('span', { class: 'spinner sm' }), T('Проверяю ') + t.name + T(': HTTPS к трём адресам, DNS через туннель, внешний IP, MTU… (до 30 с)')));
+    const body = el('div', null, el('div', { class: 'row' }, el('span', { class: 'spinner sm' }), T('Проверяю ') + t.name + T(': HTTPS, DNS через туннель, внешний IP и MTU…')));
     modal(T('Тест ') + (t.label || t.name), body, []);
     api('/api/tunnel/test', { name: t.name }).then((r) => {
       const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good === null ? 'warn' : good ? 'ok' : 'crit') }), name, el('span', { class: 'v' }, val));

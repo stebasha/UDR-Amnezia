@@ -31,9 +31,9 @@ tunnel_https(){
 tunnel_size(){
   local host output limited=0
   for host in 1.1.1.1 8.8.8.8 9.9.9.9; do
-    output=$(LC_ALL=C ping -I "$1" -M do -c 1 -W 1 -s "$(($2 - 28))" "$host" 2>&1) && return 0
+    output=$(LC_ALL=C ping -I "$1" -M "do" -c 1 -W 1 -s "$(($2 - 28))" "$host" 2>&1) && return 0
     if grep -qiE 'message too long|frag needed|packet too big' <<< "$output" ||
-       ping -I "$1" -M do -c 1 -W 1 -s 56 "$host" >/dev/null 2>&1; then limited=1; fi
+       ping -I "$1" -M "do" -c 1 -W 1 -s 56 "$host" >/dev/null 2>&1; then limited=1; fi
   done
   [ "$limited" = 1 ] && return 1
   return 2

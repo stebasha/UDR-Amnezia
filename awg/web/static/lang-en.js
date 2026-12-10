@@ -461,7 +461,7 @@ window.AWG_EN = {
  "Название (видно только в панели)": "Name (shown only in the panel)",
  "Сохранить": "Save",
  "Проверяю ": "Checking ",
- ": HTTPS к трём адресам, DNS через туннель, внешний IP, MTU… (до 30 с)": ": HTTPS to three hosts, DNS via tunnel, external IP, MTU… (up to 30 s)",
+ ": HTTPS, DNS через туннель, внешний IP и MTU…": ": HTTPS, tunnel DNS, external IP and MTU…",
  "Тест ": "Test ",
  "Канал работает": "Channel works",
  "Канал не пропускает трафик": "Channel passes no traffic",
