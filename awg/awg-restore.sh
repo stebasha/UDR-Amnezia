@@ -18,6 +18,8 @@ ALL="awg-failover awg-notify awg-motd awg-subnets awg-self awg-guard awg-bot awg
 # что включено у пользователя: список ведёт установщик (/data/awg/.units); если его нет — всё, чьи файлы есть
 if [ -s "$D/.units" ]; then UNITS=$(cat "$D/.units"); else UNITS=""; for u in $ALL; do [ -f "$D/$u.service" ] && UNITS="$UNITS $u"; done; fi
 need=0
+pending=$D/.restore-pending
+[ ! -e "$pending" ] || need=1
 for u in $UNITS; do [ -f "$SYSD/$u.service" ] || need=1; done
 grep -q AWGS_SHOWN $BASHRC 2>/dev/null || { [ -f "$D/.panel" ] && need=1; }
 bk_auto(){ grep -qE '^BK_AUTO="?(daily|weekly)' "$D/backup.env" 2>/dev/null; }
@@ -44,13 +46,14 @@ if [ "$1" = --if-needed ] || [ "$1" = --fw-check ]; then
   elif [ -z "$fw_old" ]; then fw_first=1
   elif [ "$fw_cur" != "$fw_old" ]; then fw_changed="$fw_old → $fw_cur"; need=1; fi
 fi
-if { [ "$1" = --fw-check ] && [ -z "$fw_changed" ]; } ||
+if { [ "$1" = --fw-check ] && [ -z "$fw_changed" ] && [ ! -e "$pending" ]; } ||
    { [ "$1" = --if-needed ] && [ "$need" = 0 ]; }; then
   [ -z "$fw_first" ] || fw_record || exit 1
   exit 0
 fi
 [ -n "$fw_changed" ] && echo "сменилась прошивка: $fw_changed — восстанавливаю"
 
+( umask 077; : > "$pending" ) || exit 1
 for u in $UNITS; do
   cp "$D/$u.service" "$SYSD/" || exit 1
 done
@@ -117,4 +120,5 @@ $fw_changed
 elif [ -n "$fw_first" ]; then
   fw_record || exit 1
 fi
+rm -f -- "$pending" || exit 1
 echo "готово; проверьте: awgctl selftest"

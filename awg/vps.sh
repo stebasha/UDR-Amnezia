@@ -177,10 +177,17 @@ coordinated(){  # coordinated ОПИСАНИЕ ПЕРЕМЕННЫЕ_ДЛЯ_VPS �
   # VPS уже на новых значениях: прерывание (остановка задачи, срок, Ctrl+C) до конца проверки возвращает обе стороны,
   # иначе роутер и сервер остались бы с разными ключами или параметрами и туннель не поднялся бы
   rollback_change(){
-    cp -p "$pre" "$CF"
-    up_tun "$T"
-    out=$(vrun "ROLLBACK=$bk bash /root/vps-rotate.sh" 2>&1)
-    if ! grep -qx ROLLED_BACK <<< "$out"; then
+    local pending rc=0
+    pending=$(mktemp "$CF.rollback.XXXXXX")
+    if [ -z "$pending" ] || ! cp -p -- "$pre" "$pending" || ! mv -fT -- "$pending" "$CF"; then
+      [ -z "$pending" ] || rm -f -- "$pending"
+      say "· роутер: не удалось вернуть конфиг; копия сохранена: $pre"
+      rc=2
+    elif ! up_tun "$T"; then
+      say "· роутер: прежний конфиг возвращён, но туннель не запустился; копия: $pre"
+      rc=2
+    fi
+    if ! out=$(vrun "ROLLBACK=$bk bash /root/vps-rotate.sh" 2>&1) || ! grep -qx ROLLED_BACK <<< "$out"; then
       say "· VPS: откат не подтвердился: $(echo "$out" | tail -n1)"
       return 2
     fi
@@ -189,6 +196,7 @@ coordinated(){  # coordinated ОПИСАНИЕ ПЕРЕМЕННЫЕ_ДЛЯ_VPS �
     fi
     vrun 'rm -f /root/vps-rotate.sh /root/awg-obf.txt' >/dev/null 2>&1
     say "· VPS: возвращена копия $bk"
+    return "$rc"
   }
   trap 'trap - INT TERM; say "✘ прервано: возвращаю обе стороны"; rollback_change && exit 1; exit 2' INT TERM
   start=$(date +%s)
@@ -211,7 +219,12 @@ coordinated(){  # coordinated ОПИСАНИЕ ПЕРЕМЕННЫЕ_ДЛЯ_VPS �
   trap - INT TERM
   [ "$rolled" = 0 ] || return 2
   if [ -n "${RECOVERY_UNIT:-}" ]; then rm -f "$pre"; return 1; fi
-  if wait_hs "$T"; then say "· откат выполнен: $T работает на прежних значениях"; else say "· после отката $T не отвечает: смотрите «Диагностика» и awgctl selftest"; fi
+  if wait_hs "$T"; then
+    say "· откат выполнен: $T работает на прежних значениях"
+  else
+    say "· после отката $T не отвечает; копии сохранены: $pre и $bk"
+    return 2
+  fi
   [ -n "${VPS_NO_KEEP:-}" ] && rm -f "$pre"
   [ -z "${VPS_QUIET:-}" ] && { event "$what: $T — не заработало, откат"; notify "⚠️ $what · $(hostname): туннель $T не заработал, выполнен откат"; }
   return 1

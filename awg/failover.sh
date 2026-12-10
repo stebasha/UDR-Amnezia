@@ -263,12 +263,51 @@ probe(){
   return 1
 }
 
-declare -A FWR
+declare -A FWR PBR_WARNED
+pbr_rule_status(){  # 0 — правило найдено; 1 — отсутствует; 2 — конфликт с чужим правилом
+  local p from src selector mark action table tail ownmark ownmask mask
+  local pattern='^(0x[0-9a-fA-F]{1,8})(/(0x[0-9a-fA-F]{1,8}))?$'
+  [[ $PRIO =~ ^[0-9]{1,10}$ && $MARK =~ $pattern ]] || return 2
+  ownmark=${BASH_REMATCH[1]}; ownmask=${BASH_REMATCH[3]:-0xffffffff}
+  while read -r p from src selector mark action table tail; do
+    [[ $from/$src/$selector/$action = from/all/fwmark/lookup && $p =~ ^[0-9]{1,10}:$ ]] || continue
+    [[ $mark =~ $pattern ]] || continue
+    mark=${BASH_REMATCH[1]}; mask=${BASH_REMATCH[3]:-0xffffffff}
+    if [ "${table%%.*}" = "$TABLE" ]; then
+      if (( ownmark == mark && ownmask == mask )) && [[ -z $tail || $tail =~ ^proto[[:space:]][^[:space:]]+$ ]]; then
+        return 0
+      fi
+    elif (( 10#${p%:} <= 10#$PRIO && ((ownmark ^ mark) & ownmask & mask) == 0 )); then
+      return 2
+    fi
+  done <<< "$1"
+  return 1
+}
+pbr_rule_ensure(){
+  local family=$1 rules status
+  if [ "$family" = -4 ]; then
+    rules=$(ip rule show 2>/dev/null) || return 1
+  else
+    rules=$(ip -6 rule show 2>/dev/null) || return 1
+  fi
+  pbr_rule_status "$rules"; status=$?
+  if [ "$status" = 2 ]; then
+    if [ -z "${PBR_WARNED[$family]:-}" ]; then
+      log "конфликт PBR IPv${family#-}: проверьте метку, приоритет $PRIO и таблицу $TABLE"
+      PBR_WARNED[$family]=1
+    fi
+    return 1
+  fi
+  unset 'PBR_WARNED[$family]'
+  [ "$status" = 0 ] && return 0
+  ip "$family" rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null ||
+    { [ "$family" = -4 ] && ip -4 rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO"; }
+}
 prepare(){
   # Каждая таблица читается один раз за проход (3 вызова iptables вместо ~25): меньше спора за блокировку xtables
   # с UniFi. Если снимок не получен — в этот проход ничего не меняем. Правило, которого нет в снимке,
   # перепроверяется точным «iptables -C» и добавляется, только если его действительно нет.
-  local i t r rules now l sec="" ok=0
+  local i t r now l sec="" ok=0
   declare -A S
   # Снимок цепочек — общий для сторожей основного и дополнительных маршрутов: если другой сторож прочитал их меньше
   # INTERVAL секунд назад, берём его снимок (файл в /run, читает сам bash) вместо трёх вызовов iptables. Устаревшая
@@ -298,15 +337,13 @@ prepare(){
     done <<< "${FWR[$i]}"
   done
   # правило PBR (если UniFi его потерял) добавляем со своей меткой proto 99: так удаление отличит его от правила UniFi
-  rules=$(ip rule show 2>/dev/null)
-  [[ $rules == *"fwmark $MARK"* ]] || ip rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null \
-    || ip rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO"
+  pbr_rule_ensure -4
   [ "$V6" = 1 ] && prepare6
   return 0
 }
 prepare6(){  # IPv6 через туннель (#23): правило PBR IPv6 и NAT66/MSS/FORWARD для каждого туннеля
   local i t r S6
-  ip -6 rule show 2>/dev/null | grep -q "fwmark $MARK" || ip -6 rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null
+  pbr_rule_ensure -6
   for t in nat mangle filter; do
     if [ "$t" = nat ]; then S6=$(ip6tables -t nat -S POSTROUTING 2>/dev/null) || continue
     else S6=$(ip6tables -t "$t" -S FORWARD 2>/dev/null) || continue; fi

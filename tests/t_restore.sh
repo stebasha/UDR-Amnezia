@@ -46,7 +46,12 @@ check "сбой копирования на первом запуске" fails r
 check "нет отметки версии после сбоя копирования" test ! -e "$DD/.fwver"
 check "при сбое копирования нет операций systemctl" test ! -s "$RESTORE_CALLS"
 mkdir -p "$SYSD"
+export SYSTEMCTL_FAILURE=daemon-reload
+check "первое восстановление прерывается после копирования при ошибке systemd" fails restore --if-needed
+check "незавершённое восстановление сохраняет отметку для повторного запуска" test -e "$DD/.restore-pending"
+unset SYSTEMCTL_FAILURE
 check "первое восстановление с рабочим каталогом юнитов" restore --if-needed
+check "после успешного восстановления отметка убрана" test ! -e "$DD/.restore-pending"
 check "первая версия зафиксирована" version 1
 check "первичная установка обходится без самопроверки прошивки" fails has_call selftest
 
