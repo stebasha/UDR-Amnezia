@@ -1788,9 +1788,21 @@ do_update(){
   get_kit
   title "Обновление скриптов"
   [ -f "$DD/VERSION" ] && info "сейчас: $(cat "$DD/VERSION"), будет: $(cat "$KIT/VERSION" 2>/dev/null || echo ?)"
-  local bk u pre_route=0 pre_web=0 t; bk="$DD/backup-$(date +%Y%m%d-%H%M%S).tgz"
-  ( umask 077; tar czf "$bk" -C "$DD" --exclude='backup-*.tgz' --exclude=backups --exclude=history --exclude=awg --exclude=amneziawg-go . 2>/dev/null ) && ok "резервная копия: $bk"
-  ls -1t "$DD"/backup-*.tgz 2>/dev/null | tail -n +4 | while read -r t; do rm -f "$t"; done   # хранить 3 последние
+  local bk pending u pre_route=0 pre_web=0 t
+  pending=$(mktemp "$DD/.update-backup-$(date +%Y%m%d-%H%M%S).XXXXXX") || {
+    err "Не удалось создать файл резервной копии. Обновление отменено."
+    return 1
+  }
+  bk="$DD/${pending##*/.update-}.tgz"
+  if ! tar czf "$pending" -C "$DD" --exclude='.update-backup-*' --exclude='backup-*.tgz' \
+       --exclude='*.log' --exclude='*.log.*' --exclude=__pycache__ \
+       --exclude=backups --exclude=history --exclude=awg --exclude=amneziawg-go . 2>/dev/null ||
+     ! tar tzf "$pending" >/dev/null 2>&1 || ! mv -fT -- "$pending" "$bk"; then
+    rm -f -- "$pending"
+    err "Не удалось сохранить проверенную резервную копию. Обновление отменено."
+    return 1
+  fi
+  ok "резервная копия: $bk"
   t=$(env_get TABLE); [ -n "$t" ] && ip -4 route show table "$t" 2>/dev/null | grep -q '^default dev awg' && pre_route=1
   svc_active awg-web && pre_web=1
   seed_units
@@ -1806,6 +1818,7 @@ do_update(){
     update_rollback "$bk"
     return 1
   fi
+  ls -1t "$DD"/backup-*.tgz 2>/dev/null | tail -n +4 | while read -r t; do rm -f "$t"; done   # хранить 3 последние
   ok "после обновления всё работает: набор $(cat "$DD/VERSION" 2>/dev/null)"
   [ -x "$DD/drift.sh" ] && "$DD/drift.sh" save >/dev/null 2>&1 && ok "эталон правил обновлён (awgctl drift)"
   if [ "${AWG_YES:-}" != 1 ] && ! [ -f "$SYSD/awg-web.service" ] && command -v python3 >/dev/null; then

@@ -110,6 +110,18 @@ t "манифест включает панель" 'grep -q " web/panel.py$" "$D
 echo "свои пользователи" > "$DD/web/users.json"
 install_files >/dev/null 2>&1
 t "обновление не трогает пользователей панели" 'grep -q "свои пользователи" "$DD/web/users.json"'
+(
+  get_kit(){ :; }
+  install_files(){ touch "$T/update-wrote"; }
+  tar(){ printf 'partial' > "$2"; return 1; }
+  do_update >"$T/update-error" 2>&1
+)
+update_rc=$?
+t "ошибка записи архива останавливает обновление" '[ "$update_rc" = 1 ] && [ ! -e "$T/update-wrote" ] && grep -q "Обновление отменено" "$T/update-error"'
+t "частичный архив удалён" '[ -z "$(find "$DD" -maxdepth 1 -name ".update-backup-*" -o -name "backup-*.tgz")" ]'
+t "восстановление без блокировки завершается до работы со службами" '
+  ! AWG_RUN="$T/missing-run" bash "$KIT/awg/awg-restore.sh" >"$T/restore-error" 2>&1 &&
+  grep -q "Не удалось получить блокировку восстановления" "$T/restore-error"'
 ( cd "$DD" && tar czf "$T/bk.tgz" --exclude=backups . )
 echo "# сломано" >> "$DD/failover.sh"; echo "сломано" > "$DD/web/static/app.js"; echo 9.9.9 > "$DD/VERSION"
 echo 'MAIN=awgmain' > "$DD/awg.env.keep"; echo 'MAIN=изменено' > "$DD/awg.env"

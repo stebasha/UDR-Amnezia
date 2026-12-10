@@ -375,9 +375,11 @@ set_active(){
   # интерфейса ещё нет (старт до up.sh): маршрут не ставим, остаётся blackhole; цикл поставит его, когда туннель поднимется
   # в обычном проходе таблица уже верная — одно чтение вместо трёх изменений
   if ! { link_up "$a" && route_ok "$a"; }; then
-    link_up "$a" && ip route replace default dev "$a" metric $METRIC table "$TABLE"
+    ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null || return 1
+    if link_up "$a"; then
+      ip route replace default dev "$a" metric $METRIC table "$TABLE" || return 1
+    fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] && ip route del default dev "$j" table "$TABLE" 2>/dev/null; done
-    ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null
   fi
   if [ "$V6" = 1 ]; then
     if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null || rc=1
@@ -530,12 +532,16 @@ ev start "основной $MAIN, всего туннелей $N"
 write_state
 
 switch_to(){  # switch_to индекс тип сообщение
-  local old=${TUNS[$idx]}
+  local old=${TUNS[$idx]} next=${TUNS[$1]}
   # соединения, заNATенные на адрес прежнего туннеля, иначе так и пойдут в новый туннель со старым адресом и умрут
   # (UDP с постоянным портом — VoIP, игры, WireGuard клиентов — не восстановились бы сами)
   local prev=$idx
+  if [ "$1" != "$prev" ] && { ! link_up "$next" || ! set_active "$1" || ! operation_route_ok "$next"; }; then
+    set_active "$prev" || log "не удалось восстановить маршрут через $old"
+    log "переключение на $next отклонено: маршрут не установлен"
+    return 1
+  fi
   idx=$1; fails=0; qbad=0; both_flag=0; epoch last_sw
-  set_active "$idx"                      # сначала маршрут на новый туннель, потом сброс записей: иначе они тут же создадутся заново
   [ "$idx" != "$prev" ] && ct_flush "$old"
   for k in "${!TUNS[@]}"; do OKS[$k]=0; RDEAD[$k]=0; RNEXT[$k]=0; done
   ev "$2" "$3"
@@ -706,8 +712,10 @@ while true; do
     if fidx=$(index_of "$f"); then
       if [ "$forced" != "$f" ]; then
         if [ "$fidx" = "$idx" ] || check "$f"; then
-          [ "$fidx" != "$idx" ] && log "ПЕРЕКЛЮЧЕНИЕ вручную на $f"
-          forced=$f; switch_to "$fidx" force "ручное переключение на $f"
+          if switch_to "$fidx" force "ручное переключение на $f"; then
+            forced=$f
+            log "ручной режим: $f"
+          fi
         else
           log "ручное переключение на $f отклонено: канал не отвечает"; ev refused "канал $f не отвечает"; rm -f "$FORCEF"
         fi
@@ -734,8 +742,13 @@ while true; do
     cand=-1
     for k in "${!TUNS[@]}"; do [ "$k" = "$idx" ] && continue; check "${TUNS[$k]}" && { cand=$k; break; }; done
     if [ $cand -ge 0 ]; then
-      if [ $cand -eq 0 ]; then log "канал $active не отвечает, основной жив: возврат на ${TUNS[0]}"; switch_to $cand return "$active не отвечает, возврат на ${TUNS[0]}"
-      else log "ПЕРЕКЛЮЧЕНИЕ на запасной канал ${TUNS[$cand]}"; switch_to $cand switch "$active не отвечает, переход на ${TUNS[$cand]}"; fi
+      if [ "$cand" -eq 0 ]; then
+        switch_to "$cand" return "$active не отвечает, возврат на ${TUNS[0]}" &&
+          log "канал $active не отвечает, основной жив: возврат на ${TUNS[0]}"
+      else
+        switch_to "$cand" switch "$active не отвечает, переход на ${TUNS[$cand]}" &&
+          log "ПЕРЕКЛЮЧЕНИЕ на запасной канал ${TUNS[$cand]}"
+      fi
     elif [ $both_flag -eq 0 ]; then
       both_flag=1
       ev both "все каналы не отвечают"
@@ -753,8 +766,10 @@ while true; do
         RDEAD[$k]=0; RNEXT[$k]=0
         [ "${OKS[$k]}" = 0 ] && { OKS[$k]=$now; log "$t снова отвечает, жду ${RECOVER_SEC}с без сбоев"; }
         if [ $(( now - ${OKS[$k]} )) -ge "$RECOVER_SEC" ]; then
-          if [ "$k" -eq 0 ]; then log "ВОЗВРАТ на основной канал $t"; else log "возврат на более приоритетный канал $t"; fi
-          switch_to "$k" return "возврат на $t"; break
+          if switch_to "$k" return "возврат на $t"; then
+            if [ "$k" -eq 0 ]; then log "ВОЗВРАТ на основной канал $t"; else log "возврат на более приоритетный канал $t"; fi
+            break
+          fi
         fi
       else
         [ "${OKS[$k]}" != 0 ] && log "$t снова сбоит, отсчёт возврата сброшен"
@@ -788,9 +803,10 @@ while true; do
         [ "$k" = "$idx" ] && continue
         t=${TUNS[$k]}
         if check "$t" && ! probe "$t"; then
-          log "ДЕГРАДАЦИЯ $active (потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс): ПЕРЕКЛЮЧЕНИЕ на $t"
-          switch_to "$k" degrade "$active: потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс; переход на $t"
-          break
+          if switch_to "$k" degrade "$active: потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс; переход на $t"; then
+            log "ДЕГРАДАЦИЯ $active (потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс): ПЕРЕКЛЮЧЕНИЕ на $t"
+            break
+          fi
         fi
       done
       [ $qbad -ge "$QUALITY_FAILS" ] && qbad=0

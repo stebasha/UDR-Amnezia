@@ -23,6 +23,18 @@ bash $COMP/failover.sh > $T/out.log 2>&1 &
 FP=$!
 sleep 3
 ck "старт на основном" '[ "$(active)" = awgmain ]'
+mkdir "$STUB/reject-route"
+touch "$STUB/reject-route/awgbackup"
+echo awgbackup > "$FORCEF"
+for _ in 1 2 3 4 5; do
+  grep -q 'переключение на awgbackup отклонено' "$DD/failover.log" && break
+  sleep 1
+done
+ck "отказ ядра сохраняет основной маршрут и не подтверждает переключение" '
+  grep -q "переключение на awgbackup отклонено" "$DD/failover.log" &&
+  [ "$(active)" = awgmain ] && grep -q "^default dev awgmain " "$STUB/rt-178" &&
+  ! grep -q "|force|" "$DD/events.log" && ! grep -q "default dev awgmain" "$STUB/routes-del.log" 2>/dev/null'
+rm -f "$FORCEF" "$STUB/reject-route/awgbackup"
 rm $STUB/up/awgmain
 sleep 6
 ck "падение основного → запасной" '[ "$(active)" = awgbackup ]'
