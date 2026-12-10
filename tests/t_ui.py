@@ -183,6 +183,8 @@ def main():
                     page.keyboard.press("Escape")
                     expect(go).to_be_focused()
                 finally:
+                    if page.get_by_role("dialog").count():
+                        page.keyboard.press("Escape")
                     page.unroute("**/api/tune/run")
             step("однократное подтверждение подбора", tuning_confirmation)
 
@@ -196,8 +198,9 @@ def main():
                     dlg = page.get_by_role("dialog")
                     expect(dlg.get_by_text("MTU 1420", exact=True)).to_be_visible()
                     expect(dlg.get_by_text("нет ответов ICMP, MTU проверить не удалось")).to_be_visible()
-                    page.keyboard.press("Escape")
                 finally:
+                    if page.get_by_role("dialog").count():
+                        page.keyboard.press("Escape")
                     page.unroute("**/api/tunnel/test")
             step("диагностика MTU при фильтрации ICMP", tunnel_mtu)
 

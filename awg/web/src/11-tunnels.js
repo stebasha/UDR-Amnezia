@@ -172,7 +172,8 @@
     const body = el('div', null, el('div', { class: 'row' }, el('span', { class: 'spinner sm' }), T('Проверяю ') + t.name + T(': HTTPS, DNS через туннель, внешний IP и MTU…')));
     modal(T('Тест ') + (t.label || t.name), body, []);
     api('/api/tunnel/test', { name: t.name }).then((r) => {
-      const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good === null ? 'warn' : good ? 'ok' : 'crit') }), name, el('span', { class: 'v' }, val));
+      const it = (name, good, val) => el('div', { class: 'it' }, el('span', { class: 'dot ' + (good === null ? 'warn' : good ? 'ok' : 'crit') }),
+        el('span', null, name), el('span', { class: 'v' }, val));
       const mtuText = {
         ok: T('проходит'), fail: T('путь сообщает о слишком большом размере пакета'),
         limited: T('малые пакеты отвечают, полный размер не подтверждён'),
