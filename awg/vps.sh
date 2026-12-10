@@ -155,9 +155,9 @@ gen_obf(){  # как awg-server-setup.sh: Jc 4–8, Jmin 40–80, Jmax боль�
 # согласованная смена: VPS (vps-rotate.sh) → роутер → проверка → при неудаче откат обеих сторон
 coordinated(){  # coordinated ОПИСАНИЕ ПЕРЕМЕННЫЕ_ДЛЯ_VPS ФУНКЦИЯ_ДЛЯ_РОУТЕРА
   local what=$1 renv=$2 apply=$3 pre out bk sp start remote_rc
-  local change_lock
-  exec {change_lock}>"$DD/.vps-change.lock" || return 2
-  if ! flock -n "$change_lock"; then exec {change_lock}>&-; say "✘ другая операция на VPS"; return 2; fi
+  # up.sh закрывает этот дескриптор перед запуском процесса туннеля.
+  exec 7>"$DD/.vps-change.lock" || return 2
+  flock -n 7 || { say "✘ другая операция на VPS"; return 2; }
   if [ -n "${RECOVERY_UNIT:-}" ]; then renv="$renv ONLY_PEER=$RECOVERY_PEER ROLLBACK_UNIT=$RECOVERY_UNIT"; fi
   pre=$(mktemp "$CF.pre-vps-$(date +%s).XXXXXX") || exit 2
   cp -p "$CF" "$pre" || exit 2
