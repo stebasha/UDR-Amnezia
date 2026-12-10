@@ -187,8 +187,7 @@ case "$cmd" in
     # Сначала пробуем штатный конфиг после пересоздания — часто хватает переподключения.
     t0=$(date +%s)
     up_tun "$T" || die "не удалось пересоздать $T"
-    TUNE_SPEED=no measure "$T" "$t0"
-    if [ "$M_OK" = 1 ]; then event "восстановление $T: текущий набор снова работает"; exit 0; fi
+    if "$0" verify "$T" "$t0"; then event "восстановление $T: текущий набор снова работает"; exit 0; fi
     case "$mode" in
       xui) MODE=xui;;
       other) if VID=$(vps_of "$T"); then MODE=server; fi;;

@@ -646,12 +646,12 @@
     const top = cy - (n - 1) * rowH / 2;
     tl.forEach((t, i) => {
       const y = top + i * rowH;
-      const st = t.status === 'active' ? 'ok' : t.status === 'standby' ? 'ok' : t.status === 'nohs' ? 'warn' : 'crit';
-      links.appendChild(link(xR + 70, cy, xT - 72, y, t.active ? 'act' : t.status === 'standby' ? 'idle' : st));
+      const st = t.recovering ? 'warn' : t.status === 'active' ? 'ok' : t.status === 'standby' ? 'ok' : t.status === 'nohs' ? 'warn' : 'crit';
+      links.appendChild(link(xR + 70, cy, xT - 72, y, t.recovering ? st : t.active ? 'act' : t.status === 'standby' ? 'idle' : st));
       links.appendChild(link(xT + 72, y, xI - 58, cy, t.active ? 'act' : 'idle'));
       const nm = t.label || t.name;
       nodes.appendChild(node(xT, y, 144, 54, 'shield', nm.length > 13 ? nm.slice(0, 12) + '…' : nm,
-        (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
+        t.recovering ? T('восстановление') : (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
         '', t.active ? 'ok' : st === 'ok' ? 'idle' : st));
     });
     nodes.appendChild(node(xI, cy, 116, 56, 'globe', T('Интернет'), ov.wan.if || 'WAN', '', ov.active ? 'ok' : ov.wan_fallback ? 'warn' : 'idle'));
@@ -730,7 +730,9 @@
       const t = qualitySel.value;
       ['rtt', 'loss'].forEach((key, i) => {
         const points = hist.flatMap((p) => {
-          const v = p.tun && p.tun[t] && p.tun[t][key];
+          const sample = p.tun && p.tun[t];
+          const v = sample && sample[key];
+          if (key === 'rtt' && sample && Number(sample.loss) === 100) return [];
           return v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0 ? [[p.t, Number(v)]] : [];
         });
         drawChart(quality[i], [{ name: T(i ? 'Потери' : 'Задержка'), color: i ? '--warn' : '--chart-rx', points }],
@@ -769,7 +771,7 @@
       const is = legend.querySelectorAll('i');
       is[0].style.background = cssVar('--chart-rx'); is[1].style.background = cssVar('--chart-tx');
     }
-    S.redraw = drawMain;
+    S.redraw = () => { drawMain(); drawQuality(); };
     function render(ov) {
       S.ov = ov;
       updateChrome(ov);
@@ -1371,8 +1373,9 @@
           [['', T('По правилам UniFi и GeoIP')], ['vpn', T('Только через VPN')], ['direct', T('Напрямую')]]
             .map(([value, label]) => el('option', { value, selected: value === d.mode }, label)));
         const line = el('tr', null,
-          el('th', { scope: 'row' }, el('b', null, name), d.name ? el('span', { class: 'mono small muted device-mac' }, d.mac) : null),
-          el('td', { class: 'mono small' }, d.ip || '—'), el('td', null, mode));
+          el('th', { scope: 'row' }, el('b', null, name), d.name ? el('span', { class: 'mono small muted device-mac' }, d.mac) : null,
+            d.ip ? el('span', { class: 'mono small muted device-ip-narrow' }, d.ip) : null),
+          el('td', { class: 'mono small device-ip' }, d.ip || '—'), el('td', null, mode));
         return { mac: d.mac, term: [d.name, d.ip, d.mac].join(' ').toLowerCase(), mode, line, saved: d.mode };
       });
       const save = el('button', { class: 'btn primary', disabled: true }, T('Применить'));
@@ -1412,7 +1415,7 @@
       entries.addEventListener('change', update);
       add(entries, rows.map((r) => r.line));
       const table = el('table', { class: 'tbl device-routes' }, el('thead', null, el('tr', null,
-        el('th', { scope: 'col' }, T('Устройство')), el('th', { scope: 'col' }, 'IP'), el('th', { scope: 'col' }, T('Маршрут')))), entries);
+        el('th', { scope: 'col' }, T('Устройство')), el('th', { scope: 'col', class: 'device-ip' }, 'IP'), el('th', { scope: 'col' }, T('Маршрут')))), entries);
       replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC. При отказе всех туннелей действует настройка аварийного WAN.')),
         rows.length ? [el('div', { class: 'row wrap device-route-tools' }, search, filter), el('div', { class: 'tbl-wrap' }, table), empty,
           el('div', { class: 'row wrap' }, save, reset, pending)] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));

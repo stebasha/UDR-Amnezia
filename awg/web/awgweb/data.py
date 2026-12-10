@@ -387,6 +387,17 @@ def tunnel_info(t, e, st, active, hsm=None):
     }
 
 
+def recovery_active(t):
+    try:
+        with open(os.path.join(RUN, "awg-recovery-%s.lock" % t)) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def overview():
     e = env()
     st = state()
@@ -396,6 +407,8 @@ def overview():
     active = m.group(1) if m else ""
     hsm = hs_all()
     tl = [tunnel_info(t, e, st, active, hsm) for t in tunnels(e)]
+    for t in tl:
+        t["recovering"] = recovery_active(t["name"])
     main, backup = tunnel_roles(e)
     can_swap = bool(backup and main != backup and e.get("BACKUP") not in e.get("ROUTE_ONLY", "").split())
     sv = svc_states(SERVICES)

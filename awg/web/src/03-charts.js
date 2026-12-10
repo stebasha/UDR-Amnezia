@@ -134,12 +134,12 @@
     const top = cy - (n - 1) * rowH / 2;
     tl.forEach((t, i) => {
       const y = top + i * rowH;
-      const st = t.status === 'active' ? 'ok' : t.status === 'standby' ? 'ok' : t.status === 'nohs' ? 'warn' : 'crit';
-      links.appendChild(link(xR + 70, cy, xT - 72, y, t.active ? 'act' : t.status === 'standby' ? 'idle' : st));
+      const st = t.recovering ? 'warn' : t.status === 'active' ? 'ok' : t.status === 'standby' ? 'ok' : t.status === 'nohs' ? 'warn' : 'crit';
+      links.appendChild(link(xR + 70, cy, xT - 72, y, t.recovering ? st : t.active ? 'act' : t.status === 'standby' ? 'idle' : st));
       links.appendChild(link(xT + 72, y, xI - 58, cy, t.active ? 'act' : 'idle'));
       const nm = t.label || t.name;
       nodes.appendChild(node(xT, y, 144, 54, 'shield', nm.length > 13 ? nm.slice(0, 12) + '…' : nm,
-        (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
+        t.recovering ? T('восстановление') : (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
         '', t.active ? 'ok' : st === 'ok' ? 'idle' : st));
     });
     nodes.appendChild(node(xI, cy, 116, 56, 'globe', T('Интернет'), ov.wan.if || 'WAN', '', ov.active ? 'ok' : ov.wan_fallback ? 'warn' : 'idle'));

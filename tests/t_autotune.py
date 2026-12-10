@@ -82,7 +82,10 @@ TL.state = lambda: {"UPDATED": str(CLOCK["t"])}
 TL.hs_age = lambda t: -1
 RUNS.clear()
 TL.recovery_tick()
-CLOCK["t"] += 899
+for _ in range(14):
+    CLOCK["t"] += 60
+    TL.recovery_tick()
+CLOCK["t"] += 59
 TL.recovery_tick()
 check("восстановление ждёт 15 минут", not RUNS)
 CLOCK["t"] += 1

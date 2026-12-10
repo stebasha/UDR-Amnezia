@@ -65,7 +65,9 @@
       const t = qualitySel.value;
       ['rtt', 'loss'].forEach((key, i) => {
         const points = hist.flatMap((p) => {
-          const v = p.tun && p.tun[t] && p.tun[t][key];
+          const sample = p.tun && p.tun[t];
+          const v = sample && sample[key];
+          if (key === 'rtt' && sample && Number(sample.loss) === 100) return [];
           return v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0 ? [[p.t, Number(v)]] : [];
         });
         drawChart(quality[i], [{ name: T(i ? 'Потери' : 'Задержка'), color: i ? '--warn' : '--chart-rx', points }],
@@ -104,7 +106,7 @@
       const is = legend.querySelectorAll('i');
       is[0].style.background = cssVar('--chart-rx'); is[1].style.background = cssVar('--chart-tx');
     }
-    S.redraw = drawMain;
+    S.redraw = () => { drawMain(); drawQuality(); };
     function render(ov) {
       S.ov = ov;
       updateChrome(ov);

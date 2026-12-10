@@ -705,6 +705,8 @@ def _xui_router_text(name, ib, p, cl, f, server):
 def xui_obfs_set(name, params, trial=False, wait=None):
     """Поставить Jc…H4 согласованно: на сервере 3x-ui и на роутере; без handshake — вернуть обе стороны. → (ok, сообщение).
     trial — проба при подборе: без записи в историю конфигов."""
+    if os.path.exists(XUI_RECOVERY_F):
+        raise ValueError("ожидается подтверждение отката обфускации 3x-ui")
     kv = {}
     for x in str(params).split():
         k, _, v = x.partition("=")

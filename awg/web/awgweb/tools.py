@@ -386,7 +386,8 @@ def recovery_tick():
         rec = {}
     if not isinstance(rec, dict):
         rec = {}
-    bad, last = rec.get("bad", {}), rec.get("last", {})
+    bad = rec.get("bad", {}) if isinstance(rec.get("seen"), int) and 0 <= t0 - rec["seen"] <= 150 else {}
+    last = rec.get("last", {})
     active = active_tunnels()
     eligible = [t for t in tunnels(e) if t not in active and not is_xray(t)]
     lost = {t for t in eligible if hs_age(t) not in range(181) or st.get("LOSS_" + t) == "100"}
@@ -409,7 +410,8 @@ def recovery_tick():
             ev_add("tune", "восстановление %s: не запущено (%s)" % (t, output.strip()[:160]))
         break
     updated = {"bad": offline, "last": last}
-    if rec != updated:
+    if offline or bad or rec.get("last") != last:
+        updated["seen"] = t0
         write_secure(RECOVERY_F, json.dumps(updated), 0o600)
 
 

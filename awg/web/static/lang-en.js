@@ -404,6 +404,7 @@ window.AWG_EN = {
  "Канал для графиков качества": "Tunnel for quality charts",
  "Недостаточно замеров качества": "Not enough quality samples",
  "Активен аварийный WAN": "Emergency WAN is active",
+ "восстановление": "recovery",
  "Аварийный WAN": "Emergency WAN",
  "трафик идёт напрямую": "traffic goes directly",
  "Обычный трафик через WAN": "Regular traffic goes via WAN",

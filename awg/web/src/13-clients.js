@@ -27,8 +27,9 @@
           [['', T('По правилам UniFi и GeoIP')], ['vpn', T('Только через VPN')], ['direct', T('Напрямую')]]
             .map(([value, label]) => el('option', { value, selected: value === d.mode }, label)));
         const line = el('tr', null,
-          el('th', { scope: 'row' }, el('b', null, name), d.name ? el('span', { class: 'mono small muted device-mac' }, d.mac) : null),
-          el('td', { class: 'mono small' }, d.ip || '—'), el('td', null, mode));
+          el('th', { scope: 'row' }, el('b', null, name), d.name ? el('span', { class: 'mono small muted device-mac' }, d.mac) : null,
+            d.ip ? el('span', { class: 'mono small muted device-ip-narrow' }, d.ip) : null),
+          el('td', { class: 'mono small device-ip' }, d.ip || '—'), el('td', null, mode));
         return { mac: d.mac, term: [d.name, d.ip, d.mac].join(' ').toLowerCase(), mode, line, saved: d.mode };
       });
       const save = el('button', { class: 'btn primary', disabled: true }, T('Применить'));
@@ -68,7 +69,7 @@
       entries.addEventListener('change', update);
       add(entries, rows.map((r) => r.line));
       const table = el('table', { class: 'tbl device-routes' }, el('thead', null, el('tr', null,
-        el('th', { scope: 'col' }, T('Устройство')), el('th', { scope: 'col' }, 'IP'), el('th', { scope: 'col' }, T('Маршрут')))), entries);
+        el('th', { scope: 'col' }, T('Устройство')), el('th', { scope: 'col', class: 'device-ip' }, 'IP'), el('th', { scope: 'col' }, T('Маршрут')))), entries);
       replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC. При отказе всех туннелей действует настройка аварийного WAN.')),
         rows.length ? [el('div', { class: 'row wrap device-route-tools' }, search, filter), el('div', { class: 'tbl-wrap' }, table), empty,
           el('div', { class: 'row wrap' }, save, reset, pending)] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));
