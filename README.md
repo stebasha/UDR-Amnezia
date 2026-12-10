@@ -72,6 +72,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/stebasha/UDR-Amnezia/main/in
 
 Управление из браузера вместо терминала: `https://IP_РОУТЕРА:4443/`. Включается одной командой `/data/awg/install.sh --web` (или мастер и обновление предложат сами).
 
+Если при `WEB_TLS=yes` не удаётся загрузить или создать сертификат, панель завершает запуск. Причина видна в `journalctl -u awg-web`. HTTP доступен при явно заданном `WEB_TLS=no`.
+
 ![Обзор](docs/img/panel-overview.png)
 
 | | |
