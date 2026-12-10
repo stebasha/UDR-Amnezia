@@ -26,7 +26,7 @@
 #         --uninstall       удалить
 #         --help
 # ============================================================================
-INSTALLER_VERSION=1.14.0
+INSTALLER_VERSION=1.14.1
 # Канал обновлений (#8), запоминается в $DD/.channel (install.sh --update и панель обновляются оттуда же):
 #   stable — последний релиз GitHub: архив с SHA256SUMS, сумма проверяется (по умолчанию);
 #   beta   — ветка main (то, что уже влито, но ещё не выпущено релизом);
@@ -56,7 +56,7 @@ DD=${DD:-/data/awg}
 SYSD=${SYSD:-/etc/systemd/system}
 BOOT_D=${BOOT_D:-/data/on_boot.d}
 BASHRC=${BASHRC:-/root/.bashrc}
-WORK=${WORK:-/tmp/awg-install}
+WORK=${WORK:-}
 ILOG=$DD/install.log
 MAIN=awgmain
 BACKUP_NAME=awgbackup
@@ -192,7 +192,7 @@ svc_active(){ systemctl is-active --quiet "$1" 2>/dev/null; }
 cleanup_on_exit(){
   [ -n "$SIM_SET" ] && rm -f /tmp/awg-sim-down
   [ -n "$VPS_IP" ] && ssh -O exit -o "ControlPath=/tmp/awg-ssh-%r@%h:%p" -p "${VPS_SSHPORT:-22}" "${VPS_USER:-root}@$VPS_IP" >/dev/null 2>&1
-  rm -rf "$WORK" 2>/dev/null
+  [ -z "$WORK" ] || rm -rf -- "$WORK" 2>/dev/null
 }
 on_int(){
   say; warn "Прервано пользователем."
@@ -259,16 +259,21 @@ legacy_check(){
       ip link del wgbackup 2>/dev/null; ok "wgbackup убран"
     fi
   fi
-  local u
+  local u p
   for u in awg-backup wg-quick@wgbackup; do
     if systemctl list-unit-files 2>/dev/null | grep -q "^$u"; then
       found=1; warn "найдена старая служба $u"
       yn "Отключить и удалить?" Y && { systemctl disable --now "$u" 2>/dev/null; rm -f "$SYSD/$u.service"; systemctl daemon-reload; ok "$u убрана"; }
     fi
   done
-  if ip rule show | awk -F: '$1==85||$1==90||$1==100' | grep -q 'lookup 300'; then
+  if ip -4 rule show | grep -qE '^(85|90|100):.*[[:space:]]lookup 300([[:space:]]|$)'; then
     found=1; warn "найдены тестовые правила ip rule (приоритет 85/90/100 → таблица 300)"
-    yn "Удалить?" Y && { for p in 85 90 100; do while ip rule del priority $p 2>/dev/null; do :; done; done; ip route flush table 300 2>/dev/null; ok "удалены"; }
+    if yn "Удалить правила, ведущие в таблицу 300?" Y; then
+      for p in 85 90 100; do
+        while ip -4 rule del priority "$p" lookup 300 2>/dev/null; do :; done
+      done
+      # Другие приоритеты могут всё ещё ссылаться на эту таблицу.
+    fi
   fi
   if iptables -S OUTPUT 2>/dev/null | grep -qE -- '-o wgclt[0-9]+ -p icmp -j DROP'; then
     found=1; warn "в OUTPUT остался тестовый DROP для icmp"
@@ -366,43 +371,56 @@ kit_verify(){
   [ -f "$KIT/VERSION" ] && info "версия набора: $(cat "$KIT/VERSION")"
 }
 
-put(){  # put ИСТОЧНИК ЦЕЛЬ — заменить файл целиком (через .new и mv): запущенные bash-скрипты продолжают читать старую копию
-  cp "$1" "$2.new" && mv -f "$2.new" "$2"
+put(){  # put ИСТОЧНИК ЦЕЛЬ — заменить файл целиком, не прерывая чтение предыдущей версии
+  local tmp
+  tmp=$(mktemp "$2.new.XXXXXX") || return 1
+  if ! cp --preserve=mode -- "$1" "$tmp" || ! mv -fT -- "$tmp" "$2"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+put_files(){  # каталог назначения, затем исходные файлы
+  local dest=$1 f
+  shift
+  for f; do
+    [ -f "$f" ] || continue
+    put "$f" "$dest/${f##*/}" || return 1
+  done
 }
 install_files(){
-  mkdir -p "$DD"; chmod 700 "$DD"
-  local f
-  for f in "$KIT"/awg/*; do [ -f "$f" ] && put "$f" "$DD/$(basename "$f")"; done
+  mkdir -p "$DD" && chmod 700 "$DD" || return 1
+  put_files "$DD" "$KIT"/awg/* || return 1
   # веб-панель: код и страница заменяются, пользователи, сертификат и настройки панели (web/*.json, *.pem, web.conf) остаются
   if [ -d "$KIT/awg/web" ]; then
-    mkdir -p "$DD/web/static"; chmod 700 "$DD/web"
-    put "$KIT/awg/web/panel.py" "$DD/web/panel.py"; chmod 700 "$DD/web/panel.py"
+    mkdir -p "$DD/web/static" && chmod 700 "$DD/web" || return 1
+    put "$KIT/awg/web/panel.py" "$DD/web/panel.py" && chmod 700 "$DD/web/panel.py" || return 1
     # код панели по модулям (#18): web/awgweb/*.py
     if [ -d "$KIT/awg/web/awgweb" ]; then
-      mkdir -p "$DD/web/awgweb"; chmod 700 "$DD/web/awgweb"
-      for f in "$KIT"/awg/web/awgweb/*.py; do [ -f "$f" ] && put "$f" "$DD/web/awgweb/$(basename "$f")"; done
-      chmod 600 "$DD"/web/awgweb/*.py; rm -rf "$DD/web/awgweb/__pycache__"
+      mkdir -p "$DD/web/awgweb" && chmod 700 "$DD/web/awgweb" || return 1
+      put_files "$DD/web/awgweb" "$KIT"/awg/web/awgweb/*.py || return 1
+      chmod 600 "$DD"/web/awgweb/*.py && rm -rf "$DD/web/awgweb/__pycache__" || return 1
     fi
-    for f in "$KIT"/awg/web/static/*; do [ -f "$f" ] && put "$f" "$DD/web/static/$(basename "$f")"; done
-    chmod 644 "$DD"/web/static/*
+    put_files "$DD/web/static" "$KIT"/awg/web/static/* && chmod 644 "$DD"/web/static/* || return 1
   fi
   # скрипты для своего VPS: панель и vps.sh передают их на сервер (#13)
   if [ -d "$KIT/server" ]; then
-    mkdir -p "$DD/server"; chmod 700 "$DD/server"
-    for f in vps-rotate.sh audit-server.sh awg-server-build.sh awg-server-setup.sh awg-build-router.sh; do [ -f "$KIT/server/$f" ] && put "$KIT/server/$f" "$DD/server/$f"; done
+    mkdir -p "$DD/server" && chmod 700 "$DD/server" || return 1
+    put_files "$DD/server" "$KIT"/server/{vps-rotate,audit-server,awg-server-build,awg-server-setup,awg-build-router}.sh || return 1
   fi
-  chmod 755 "$DD"/*.sh; chmod 700 "$DD/notify.sh" "$DD/awg-notify.sh" "$DD/bot.sh"
-  chmod 644 "$DD"/*.service
+  chmod 755 "$DD"/*.sh && chmod 700 "$DD/notify.sh" "$DD/awg-notify.sh" "$DD/bot.sh" || return 1
+  chmod 644 "$DD"/*.service || return 1
   # юниты в репозитории ссылаются на /data/awg; при другой папке (тесты) поправить пути
-  [ "$DD" = /data/awg ] || sed -i "s#/data/awg/#$DD/#g" "$DD"/*.service
-  if [ -f "$KIT/install.sh" ]; then [ "$KIT/install.sh" -ef "$DD/install.sh" ] || put "$KIT/install.sh" "$DD/install.sh"
-  elif [ -f "$0" ] && [ "$(basename "$0")" = install.sh ] && ! [ "$0" -ef "$DD/install.sh" ]; then put "$0" "$DD/install.sh"; fi
-  [ -f "$DD/install.sh" ] && chmod 755 "$DD/install.sh"
-  [ -f "$KIT/VERSION" ] && put "$KIT/VERSION" "$DD/VERSION"
-  write_channel
+  [ "$DD" = /data/awg ] || sed -i "s#/data/awg/#$DD/#g" "$DD"/*.service || return 1
+  if [ -f "$KIT/install.sh" ]; then
+    [ "$KIT/install.sh" -ef "$DD/install.sh" ] || put "$KIT/install.sh" "$DD/install.sh" || return 1
+  elif [ -f "$0" ] && [ "$(basename "$0")" = install.sh ] && ! [ "$0" -ef "$DD/install.sh" ]; then
+    put "$0" "$DD/install.sh" || return 1
+  fi
+  [ ! -f "$DD/install.sh" ] || chmod 755 "$DD/install.sh" || return 1
+  put_files "$DD" "$KIT/VERSION" && write_channel || return 1
   ensure_aliases
-  write_manifest
-  touch "$DD/.installer"
+  write_manifest || return 1
+  touch "$DD/.installer" || return 1
   ok "скрипты установлены в $DD (набор $(cat "$DD/VERSION" 2>/dev/null || echo "$INSTALLER_VERSION"))"
 }
 ensure_aliases(){
@@ -1118,9 +1136,7 @@ step_subnets(){
     hint "Проверка с клиента: подключитесь к VPN-серверу и проверьте маршруты к адресам из разных категорий выбранной политики."
     hint "Повторная проверка на роутере: $DD/subnets.sh check"
   else
-    unit_off awg-subnets
-    [ -x "$DD/subnets.sh" ] && "$DD/subnets.sh" remove
-    ok "подсети отключены, правила убраны"
+    disable_subnets
   fi
 }
 
@@ -1241,9 +1257,21 @@ conf_of(){ case "$1" in "$MAIN") echo main.conf;; "$BACKUP_NAME") echo backup.co
 valid_domain(){ [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; }
 list_tunnels(){ echo "$MAIN $(env_get BACKUP) $(env_get TUNNELS_EXTRA)" | tr -s ' ' '\n' | grep -v '^$'; }
 
-write_manifest(){
-  ( cd "$DD" && sha256sum ./*.sh ./*.service ./server/*.sh ./web/panel.py ./web/awgweb/*.py ./web/static/* 2>/dev/null | sed 's#\./##' > .manifest ); chmod 600 "$DD/.manifest" 2>/dev/null
-}
+write_manifest(){ (
+  cd "$DD" || return 1
+  shopt -s nullglob
+  local tmp f
+  local -a files=()
+  for f in *.sh *.service server/*.sh web/panel.py web/awgweb/*.py web/static/*; do
+    [ ! -f "$f" ] || files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 1
+  tmp=$(mktemp .manifest.XXXXXX) || return 1
+  if ! sha256sum -- "${files[@]}" > "$tmp" || ! mv -fT -- "$tmp" .manifest; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+); }
 do_verify(){
   title "Проверка файлов установки"
   [ -f "$DD/.manifest" ] || die "нет $DD/.manifest: установка не выполнялась этим установщиком (или версия старее 1.2)."
@@ -1494,7 +1522,7 @@ port_busy(){ ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 step_web(){
   title "Веб-панель управления"
   command -v python3 >/dev/null || { err "на роутере нет python3: панель не запустится. Проверьте: python3 --version"; return 1; }
-  [ -f "$DD/web/panel.py" ] || { get_kit; install_files; }
+  [ -f "$DD/web/panel.py" ] || { get_kit; install_files || return 1; }
   say "  ${D}Панель в стиле UniFi: состояние каналов, схема, графики, туннели (тест, переключение, конфиги), домены и исключения,${N}"
   say "  ${D}инструменты (диагностика, MTU, проверка домена), журналы, Telegram, службы, резервные копии, пользователи и 2FA.${N}"
   say "  ${D}Слушает только LAN-адрес роутера ($(lan_ip)), HTTPS с самоподписанным сертификатом; из интернета недоступна.${N}"
@@ -1676,6 +1704,15 @@ seed_units(){  # установки до 1.2.0 не вели список слу
   done
   return 0
 }
+disable_subnets(){
+  unit_off awg-subnets
+  if svc_active awg-subnets || ! [ -x "$DD/subnets.sh" ] || ! "$DD/subnets.sh" remove; then
+    err "Не удалось выключить awg-subnets и убрать его правила."
+    return 1
+  fi
+  ok "awg-subnets выключен, правила с меткой владельца убраны"
+  hint "Старые правила без метки владельца сохранены. При необходимости проверьте их через ip -4 rule show."
+}
 disable_service(){
   local a u opts=() x
   for x in awg-web awg-bot awg-ha awg-metrics awg-notify awg-guard awg-self awg-subnets; do [ -f "$SYSD/$x.service" ] && opts+=("$x"); done
@@ -1686,7 +1723,7 @@ disable_service(){
   case $u in
     awg-self)    disable_self; env_set UI_FIX no;;
     awg-guard)   unit_off awg-guard; [ -x "$DD/guard.sh" ] && "$DD/guard.sh" remove; env_set LEAK_GUARD no; ok "awg-guard выключен, правила убраны";;
-    awg-subnets) unit_off awg-subnets; [ -x "$DD/subnets.sh" ] && "$DD/subnets.sh" remove; ok "awg-subnets выключен, правила убраны (список подсетей в awg.env сохранён)";;
+    awg-subnets) disable_subnets;;
     *)           unit_off "$u"; ok "$u выключен";;
   esac
 }
@@ -1702,7 +1739,7 @@ wizard(){
   SCEN=$(echo ABC | cut -c"$a")
   ilog "сценарий $SCEN"
   get_kit
-  install_files
+  install_files || die "не удалось установить комплект"
   step_bins
 
   env_set MAIN "$MAIN"
@@ -1784,28 +1821,44 @@ summary(){
 }
 
 # ============================================================ меню =========
-do_update(){
+do_update(){ (
+  if ! { exec 9>"${AWG_RUN:-/run}/awg-update.lock"; } 2>/dev/null || ! flock -n 9; then
+    err "Не удалось получить блокировку обновления."
+    return 1
+  fi
   get_kit
   title "Обновление скриптов"
   [ -f "$DD/VERSION" ] && info "сейчас: $(cat "$DD/VERSION"), будет: $(cat "$KIT/VERSION" 2>/dev/null || echo ?)"
-  local bk u pre_route=0 pre_web=0 t; bk="$DD/backup-$(date +%Y%m%d-%H%M%S).tgz"
-  ( umask 077; tar czf "$bk" -C "$DD" --exclude='backup-*.tgz' --exclude=backups --exclude=history --exclude=awg --exclude=amneziawg-go . 2>/dev/null ) && ok "резервная копия: $bk"
-  ls -1t "$DD"/backup-*.tgz 2>/dev/null | tail -n +4 | while read -r t; do rm -f "$t"; done   # хранить 3 последние
+  local bk pending u pre_route=0 pre_web=0 t
+  local -a active_units=()
+  pending=$(mktemp "$DD/.update-backup-$(date +%Y%m%d-%H%M%S).XXXXXX") || {
+    err "Не удалось создать файл резервной копии. Обновление отменено."
+    return 1
+  }
+  bk="$DD/${pending##*/.update-}.tgz"
+  if ! tar czf "$pending" -C "$DD" --exclude='.update-backup-*' --exclude='backup-*.tgz' \
+       --exclude='*.log' --exclude='*.log.*' --exclude=__pycache__ \
+       --exclude=backups --exclude=history --exclude=awg --exclude=amneziawg-go . 2>/dev/null ||
+     ! tar tzf "$pending" >/dev/null 2>&1 || ! mv -fT -- "$pending" "$bk"; then
+    rm -f -- "$pending"
+    err "Не удалось сохранить проверенную резервную копию. Обновление отменено."
+    return 1
+  fi
+  ok "резервная копия: $bk"
   t=$(env_get TABLE); [ -n "$t" ] && ip -4 route show table "$t" 2>/dev/null | grep -q '^default dev awg' && pre_route=1
   svc_active awg-web && pre_web=1
   seed_units
-  install_files
-  local n; n=$("$DD/failover.sh" dedup 2>/dev/null | grep -o '[0-9]*$'); [ "${n:-0}" -gt 0 ] && ok "убрано дубликатов правил iptables: $n"
-  for u in $(cat "$DD/.units" 2>/dev/null); do [ -f "$DD/$u.service" ] && cp "$DD/$u.service" "$SYSD/$u.service"; done
-  systemctl daemon-reload
   for u in $(cat "$DD/.units" 2>/dev/null); do
     [ "$u" = awg-motd ] && continue
-    svc_active "$u" && { systemctl restart "$u"; ok "$u перезапущен"; }
+    svc_active "$u" && active_units+=("$u")
   done
-  if [ "${AWG_NO_ROLLBACK:-}" != 1 ] && ! update_healthy "$pre_route" "$pre_web"; then
-    update_rollback "$bk"
+  if ! install_files || ! update_units "${active_units[@]}" ||
+     { [ "${AWG_NO_ROLLBACK:-}" != 1 ] && ! update_healthy "$pre_route" "$pre_web"; }; then
+    update_rollback "$bk" "${active_units[@]}"
     return 1
   fi
+  local n; n=$("$DD/failover.sh" dedup 2>/dev/null | grep -o '[0-9]*$'); [ "${n:-0}" -gt 0 ] && ok "убрано дубликатов правил iptables: $n"
+  ls -1t "$DD"/backup-*.tgz 2>/dev/null | tail -n +4 | while read -r t; do rm -f "$t"; done   # хранить 3 последние
   ok "после обновления всё работает: набор $(cat "$DD/VERSION" 2>/dev/null)"
   [ -x "$DD/drift.sh" ] && "$DD/drift.sh" save >/dev/null 2>&1 && ok "эталон правил обновлён (awgctl drift)"
   if [ "${AWG_YES:-}" != 1 ] && ! [ -f "$SYSD/awg-web.service" ] && command -v python3 >/dev/null; then
@@ -1815,12 +1868,27 @@ do_update(){
   fi
   [ -x "$DD/audit.sh" ] && "$DD/audit.sh" | tail -n 3
   hint "Новые возможности (защита от утечек, awg-self, домены, бот, метрики, MTU…) включаются в меню: Компоненты."
+); }
+update_units(){  # установить юниты и запустить только службы, работавшие до обновления
+  local u
+  for u in $(cat "$DD/.units" 2>/dev/null); do
+    [ -f "$DD/$u.service" ] || continue
+    put "$DD/$u.service" "$SYSD/$u.service" || return 1
+  done
+  systemctl daemon-reload || return 1
+  for u; do
+    systemctl restart "$u" || return 1
+    ok "$u перезапущен"
+  done
 }
 do_restore(){
   title "Восстановление после обновления прошивки"
   [ -x "$DD/awg-restore.sh" ] || die "нет $DD/awg-restore.sh — установка не найдена"
   seed_units
-  "$DD/awg-restore.sh" | sed 's/^/  /'
+  if ! (set -o pipefail; "$DD/awg-restore.sh" | sed 's/^/  /'); then
+    err "Восстановление завершилось с ошибкой."
+    return 1
+  fi
   local t; t=$(env_get TABLE)
   if [ -n "$(env_get EXTRA_SUBNETS)" ] && [ -f "$DD/awg-subnets.service" ] && ! svc_active awg-subnets; then
     unit_on awg-subnets && ok "служба awg-subnets восстановлена"
@@ -1847,23 +1915,29 @@ update_healthy(){  # update_healthy БЫЛ_МАРШРУТ БЫЛА_ПАНЕЛЬ 
   return 1
 }
 update_rollback(){  # вернуть код и службы из копии, сделанной перед обновлением (настройки и конфиги не трогаются)
-  local bk=$1 tmp f u
+  local bk=$1 tmp rc=0
+  shift
   warn "Откат обновления: возвращаю прежние скрипты и службы из $bk"
   tmp=$(mktemp -d) || return 1
   tar xzf "$bk" -C "$tmp" 2>/dev/null || { err "копия $bk не читается: откат невозможен, смотрите журнал"; rm -rf "$tmp"; return 1; }
-  for f in "$tmp"/*.sh "$tmp"/*.service "$tmp"/VERSION; do [ -f "$f" ] && put "$f" "$DD/$(basename "$f")"; done
+  put_files "$DD" "$tmp"/*.sh "$tmp"/*.service "$tmp"/VERSION || rc=1
   if [ -d "$tmp/web" ]; then
-    [ -f "$tmp/web/panel.py" ] && put "$tmp/web/panel.py" "$DD/web/panel.py"
-    for f in "$tmp"/web/awgweb/*.py; do [ -f "$f" ] && put "$f" "$DD/web/awgweb/$(basename "$f")"; done
-    rm -rf "$DD/web/awgweb/__pycache__"
-    for f in "$tmp"/web/static/*; do [ -f "$f" ] && put "$f" "$DD/web/static/$(basename "$f")"; done
+    put_files "$DD/web" "$tmp/web/panel.py" || rc=1
+    put_files "$DD/web/awgweb" "$tmp"/web/awgweb/*.py || rc=1
+    put_files "$DD/web/static" "$tmp"/web/static/* || rc=1
+    rm -rf "$DD/web/awgweb/__pycache__" || rc=1
   fi
-  chmod 755 "$DD"/*.sh 2>/dev/null
+  put_files "$DD/server" "$tmp"/server/{vps-rotate,audit-server,awg-server-build,awg-server-setup,awg-build-router}.sh || rc=1
+  if [ -f "$tmp/.channel" ]; then
+    put "$tmp/.channel" "$DD/.channel" || rc=1
+  else
+    rm -f -- "$DD/.channel" || rc=1
+  fi
   rm -rf "$tmp"
-  for u in $(cat "$DD/.units" 2>/dev/null); do [ -f "$DD/$u.service" ] && cp "$DD/$u.service" "$SYSD/$u.service"; done
-  systemctl daemon-reload
-  for u in $(cat "$DD/.units" 2>/dev/null); do [ "$u" = awg-motd ] && continue; systemctl restart "$u" 2>/dev/null; done
-  write_manifest
+  if [ "$rc" != 0 ] || ! update_units "$@" || ! write_manifest; then
+    err "Не удалось завершить откат. Резервная копия сохранена: $bk"
+    return 1
+  fi
   ilog "обновление откатилось"
   err "обновление откатилось к $(cat "$DD/VERSION" 2>/dev/null). Пришлите вывод выше и $DD/update.log (если обновляли из панели) в issue."
 }
@@ -1915,7 +1989,7 @@ menu_tunnels(){
     case $a in
       1) cp -p "$DD/main.conf" "$DD/main.conf.prev" 2>/dev/null; get_conf main.conf "новый конфиг основного туннеля" new && bring_up_and_test "$MAIN" "основной туннель"
          [ -f "$DD/main.conf.prev" ] && hint "прежний конфиг: $DD/main.conf.prev (содержит ключ; удалите, когда новый проверен: shred -u $DD/main.conf.prev)";;
-      2) get_kit; install_files; env_set BACKUP "$BACKUP_NAME"; [ -f "$DD/backup.conf" ] && cp -p "$DD/backup.conf" "$DD/backup.conf.prev"; step_vps backup.conf; bring_up_and_test "$BACKUP_NAME" "запасной туннель"; step_watchdog; yn "Проверить переключение?" Y && test_switch;;
+      2) get_kit; install_files || { err "не удалось установить комплект"; continue; }; env_set BACKUP "$BACKUP_NAME"; [ -f "$DD/backup.conf" ] && cp -p "$DD/backup.conf" "$DD/backup.conf.prev"; step_vps backup.conf; bring_up_and_test "$BACKUP_NAME" "запасной туннель"; step_watchdog; yn "Проверить переключение?" Y && test_switch;;
       3) env_set BACKUP ""; step_watchdog; ip link del "$BACKUP_NAME" 2>/dev/null; "$DD/failover.sh" forget "$BACKUP_NAME"; ok "работаем без запасного туннеля, его правила убраны";;
       4) step_extra_tunnel;;
       5) remove_extra_tunnel;;
@@ -2037,10 +2111,14 @@ main(){
   done
   set -- "${ARGS[@]}"
   [ -n "${CHANNEL_SET:-}" ] && [ $# -eq 0 ] && set -- --update     # install.sh --channel beta — сменить канал и обновиться
+  case "${1:-}" in
+    ""|--update|--web|--self-update|--bins-update|--rotate-keys|--harden-vps)
+      [ -n "$WORK" ] || WORK=$(mktemp -d "${TMPDIR:-/tmp}/awg-install.XXXXXX") || die "не удалось создать рабочую папку";;
+  esac
   case "${1:-}" in --status|--help|-h|--verify|--dry-run|--plan|--selftest|--bins-check) ;; *) open_tty;; esac
   case "${1:-}" in
     --update)       need_root; do_update;;
-    --web)          need_root; [ -f "$DD/awg.env" ] || die "сначала установите набор: запустите install.sh без ключей"; get_kit; install_files; step_web;;
+    --web)          need_root; [ -f "$DD/awg.env" ] || die "сначала установите набор: запустите install.sh без ключей"; get_kit; install_files || die "не удалось установить комплект"; step_web;;
     --restore)      need_root; do_restore;;
     --status)       [ -x "$DD/status.sh" ] && exec "$DD/status.sh" || die "панель не установлена";;
     --selftest)     [ -x "$DD/selftest.sh" ] || die "самопроверка не установлена"; shift; "$DD/selftest.sh" "$@" | show_check;;

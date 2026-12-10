@@ -42,7 +42,7 @@ ck "forget: правил awgbackup не осталось" '! iptables -t nat -S 
 ck "forget: правила awgmain целы" '[ "$(cnt nat "-A POSTROUTING -o awgmain -j MASQUERADE")" = 1 ]'
 
 # --- сторож (1.8): правила туннеля сверяются по цепочкам POSTROUTING/FORWARD; второй проход ничего не добавляет
-( source <(sed -n '/^iptables(){/p;/^ensure(){/p;/^fw_rules(){/,/^}/p;/^declare -A FWR/,/^}/p' "$COMP/failover.sh")
+( source <(sed -n '/^iptables(){/p;/^ensure(){/p;/^epoch(){/p;/^fw_rules(){/,/^}/p;/^declare -A FWR/p;/^pbr_rule_status(){/,/^}/p;/^pbr_rule_ensure(){/,/^}/p;/^prepare(){/,/^}/p' "$COMP/failover.sh")
   TUNS=(awgq); MARK=0x6a0000/0x7e0000; TABLE=178; PRIO=32504; V6=0
   prepare; prepare
   for r in "nat|POSTROUTING -o awgq -j MASQUERADE" "mangle|FORWARD -o awgq -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" \
@@ -50,6 +50,18 @@ ck "forget: правила awgmain целы" '[ "$(cnt nat "-A POSTROUTING -o aw
     [ "$(cnt "${r%%|*}" "-A ${r#*|}")" = 1 ] || exit 1
   done ) && r=0 || r=1
 ck "сторож: правила туннеля — по одному после двух проходов (сверка по цепочкам)" '[ $r = 0 ]'
+( source <(sed -n '/^pbr_rule_status(){/,/^}/p' "$COMP/failover.sh")
+  MARK=0x16/0xff; TABLE=178; PRIO=32504
+  pbr_rule_status '32504: from all fwmark 0x16/0xff lookup 178.wgclt1' || exit 1
+  ! pbr_rule_status '6101: from 192.0.2.0/24 fwmark 0x16/0xff lookup 178' || exit 2
+  ! pbr_rule_status '32504: from all fwmark 0x160/0xff0 lookup 178' || exit 3
+  pbr_rule_status $'32503: from all fwmark 0x10/0xf0 lookup 99\n32504: from all fwmark 0x16/0xff lookup 178'
+  [ "$?" = 2 ] || exit 4
+  pbr_rule_status $'32503: from all fwmark 0x20/0xf0 lookup 99\n32504: from all fwmark 0x16/0xff lookup 178' || exit 5
+  MARK=0x16
+  pbr_rule_status '32504: from all fwmark 0x16/0xffffffff lookup 178 proto 99' || exit 6
+  exit 0 ) && r=0 || r=$?
+ck "PBR: точная метка и таблица, правила подсетей и пересечение масок (код $r)" '[ "$r" = 0 ]'
 # --- route_ok по формату настоящего роутера (job25): «scope link metric 5 » с пробелом в конце; metric 50 — не metric 5
 ( source <(sed -n '/^route_ok(){/,/^}/p' "$COMP/failover.sh")
   TABLE=178; METRIC=5; TUNS=(awgmain awgbackup)

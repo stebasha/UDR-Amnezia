@@ -9,6 +9,56 @@ DROP=/etc/ssh/sshd_config.d/00-awg-hardening.conf
 keys_count(){ local f=/root/.ssh/authorized_keys; if [ -s "$f" ]; then grep -c -E '^(ssh-|ecdsa-|sk-)' "$f"; else echo 0; fi; }
 pkg(){ dpkg -s "$1" >/dev/null 2>&1 && echo yes || echo no; }
 
+reload_ssh(){
+  systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+}
+
+apply_ssh_dropin() (
+  local drop=$1 dir stage effective published=0 attempted=0
+  dir=$(dirname "$drop")
+  mkdir -p -- "$dir" || exit 1
+  exec 9>"$dir/.awg-hardening.lock" && flock -w 30 -x 9 || exit 1
+  stage=$(mktemp -d "$dir/.awg-hardening.XXXXXX") || exit 1
+  rollback_ssh(){
+    if [ "$published" = 1 ]; then
+      if [ -e "$stage/previous" ] || [ -L "$stage/previous" ]; then
+        mv -fT -- "$stage/previous" "$drop" || {
+          echo "FAIL не удалось восстановить файл SSH; прежняя копия: $stage/previous" >&2; return 1;
+        }
+      elif ! rm -f -- "$drop"; then
+        echo "FAIL не удалось убрать новый файл SSH: $drop" >&2
+        return 1
+      fi
+      if [ "$attempted" = 1 ] && ! { sshd -t && reload_ssh; }; then
+        echo "FAIL файл SSH возвращён, но повторный reload не удался" >&2
+      fi
+    fi
+    rm -rf -- "$stage"
+  }
+  trap rollback_ssh EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ -e "$drop" ] || [ -L "$drop" ]; then
+    cp -a -- "$drop" "$stage/previous" || exit 1
+  fi
+  printf 'PasswordAuthentication no\nPermitRootLogin prohibit-password\nKbdInteractiveAuthentication no\n' >"$stage/new" || exit 1
+  published=1
+  mv -fT -- "$stage/new" "$drop" || exit 1
+  if ! sshd -t || ! effective=$(sshd -T) ||
+     ! grep -Fxq 'passwordauthentication no' <<<"$effective" ||
+     ! grep -Fxq 'kbdinteractiveauthentication no' <<<"$effective"; then
+    echo "FAIL конфигурация sshd не прошла проверку или настройки не применились" >&2
+    exit 1
+  fi
+  attempted=1
+  if ! reload_ssh; then
+    echo "FAIL не удалось перечитать конфигурацию SSH; восстанавливаю прежний файл" >&2
+    exit 1
+  fi
+  published=0
+  echo "OK вход по паролю отключён (файл $drop)"
+)
+
 report(){
   echo "OS=$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")"
   echo "UNATTENDED_UPGRADES=$(pkg unattended-upgrades)"
@@ -40,15 +90,10 @@ apply(){
     ufw allow "$SSH_PORT/tcp" >/dev/null 2>&1; ufw allow "$AWG_PORT/udp" >/dev/null 2>&1; echo "OK ufw активен: разрешены $SSH_PORT/tcp и $AWG_PORT/udp"
   fi
   if [ "$DO_SSH_KEYS_ONLY" = 1 ]; then
-    if [ "$(keys_count)" -lt 1 ]; then echo "FAIL нет ни одного ключа в /root/.ssh/authorized_keys: вход по паролю не отключаю"
-    elif ! grep -qE '^[[:space:]]*Include[[:space:]].*sshd_config.d' /etc/ssh/sshd_config; then echo "FAIL в sshd_config нет Include для sshd_config.d: отключение пароля вручную (PasswordAuthentication no)"
+    if [ "$(keys_count)" -lt 1 ]; then echo "FAIL нет ни одного ключа в /root/.ssh/authorized_keys: вход по паролю не отключаю"; return 1
+    elif ! grep -qE '^[[:space:]]*Include[[:space:]].*sshd_config.d' /etc/ssh/sshd_config; then echo "FAIL в sshd_config нет Include для sshd_config.d: отключение пароля вручную (PasswordAuthentication no)"; return 1
     else
-      mkdir -p /etc/ssh/sshd_config.d
-      printf 'PasswordAuthentication no\nPermitRootLogin prohibit-password\nKbdInteractiveAuthentication no\n' > "$DROP"
-      if sshd -t 2>/dev/null && [ "$(sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')" = no ]; then
-        systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
-        echo "OK вход по паролю отключён (файл $DROP). Откат: rm $DROP && systemctl reload ssh"
-      else rm -f "$DROP"; echo "FAIL конфигурация sshd не прошла проверку или значение не применилось: изменений нет"; fi
+      apply_ssh_dropin "$DROP" || return 1
     fi
   fi
 }

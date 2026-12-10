@@ -21,12 +21,13 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
 import zlib
 
-VERSION = "1.14.0"
+VERSION = "1.14.1"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -75,15 +76,21 @@ def read_file(p, default=""):
 
 
 def write_secure(p, text, mode=0o600):
-    """Записать файл атомарно (через .tmp и rename) с правами mode."""
+    """Записать файл атомарно через отдельный временный файл с правами mode."""
     d = os.path.dirname(p)
     os.makedirs(d, exist_ok=True)
-    tmp = p + ".tmp%d" % os.getpid()
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.chmod(tmp, mode)
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(p) + ".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            os.fchmod(f.fileno(), mode)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def run(cmd, timeout=60, env=None, inp=None):
@@ -1068,17 +1075,29 @@ class Rate:
     """Ограничение частоты API с одного адреса (#21): скользящее окно 60 с, отдельно все запросы и изменения (POST).
     Лимиты — WEB_RATE и WEB_RATE_POST в web.conf (запросов в минуту), читаются при запуске панели."""
 
+    MAX_IPS = 1024
+
     def __init__(self):
         c = parse_env_text(read_file(CONF_F))
         self.lim = int(c["WEB_RATE"]) if c.get("WEB_RATE", "").isdigit() and int(c["WEB_RATE"]) >= 10 else 1200
         self.lim_post = int(c["WEB_RATE_POST"]) if c.get("WEB_RATE_POST", "").isdigit() and int(c["WEB_RATE_POST"]) >= 5 else 240
-        self.q = {}
+        self.q = collections.OrderedDict()
         self.lock = threading.Lock()
 
     def allow(self, ip, post):
-        t = time.time()
+        t = time.monotonic()
         with self.lock:
-            a, b = self.q.setdefault(ip, (collections.deque(), collections.deque()))
+            while self.q:
+                oldest, _ = next(iter(self.q.values()))
+                if oldest[-1] >= t - 60:
+                    break
+                self.q.popitem(last=False)
+            if ip not in self.q:
+                if len(self.q) >= self.MAX_IPS:
+                    last = next(iter(self.q.values()))[0][-1]
+                    return int(61 - (t - last))
+                self.q[ip] = (collections.deque(), collections.deque())
+            a, b = self.q[ip]
             for d in (a, b):
                 while d and d[0] < t - 60:
                     d.popleft()
@@ -1087,9 +1106,7 @@ class Rate:
             a.append(t)
             if post:
                 b.append(t)
-            if len(self.q) > 1000:          # память: забыть адреса без запросов за минуту
-                for k in [k for k, (x, _) in self.q.items() if not x]:
-                    self.q.pop(k, None)
+            self.q.move_to_end(ip)
         return 0
 
 

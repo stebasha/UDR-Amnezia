@@ -5,7 +5,8 @@ H=$(cd "$(dirname "$0")" && pwd)
 INST=${1:-$H/../install.sh}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export DD=$T/dd SYSD=$T/sys BOOT_D=$T/boot WORK=$T/work NO_COLOR=1 AWG_LIB=1 BASHRC=$T/bashrc AWG_BINDIR=$T/bin
-mkdir -p "$DD" "$SYSD" "$AWG_BINDIR"
+export AWG_RUN=$T/run
+mkdir -p "$DD" "$SYSD" "$AWG_BINDIR" "$AWG_RUN"
 echo "чужой файл" > "$AWG_BINDIR/awgs"
 export PATH="$H/stubs3:$PATH"
 pass=0; fail=0
@@ -13,6 +14,47 @@ t(){ if eval "$2"; then pass=$((pass+1)); echo "ok   $1"; else fail=$((fail+1));
 # shellcheck disable=SC1090
 . "$INST"
 id(){ [ "$1" = -u ] && echo 0 || command id "$@"; }
+
+# --- изоляция запусков и область действия очистки старых правил
+(
+  WORK=; TMPDIR=$T; export TMPDIR
+  trap cleanup_on_exit EXIT
+  open_tty(){ :; }
+  need_root(){ :; }
+  do_update(){ printf '%s\n' "$WORK"; }
+  main --update
+) >"$T/work-path1" &
+first=$!
+(
+  WORK=; TMPDIR=$T; export TMPDIR
+  trap cleanup_on_exit EXIT
+  open_tty(){ :; }
+  need_root(){ :; }
+  do_update(){ printf '%s\n' "$WORK"; }
+  main --update
+) >"$T/work-path2" &
+second=$!
+wait "$first"; first_rc=$?
+wait "$second"; second_rc=$?
+t "параллельные запуски получают свои временные каталоги и удаляют их" '
+  [ "$first_rc" = 0 ] && [ "$second_rc" = 0 ] && [ -s "$T/work-path1" ] && [ -s "$T/work-path2" ] &&
+  ! cmp -s "$T/work-path1" "$T/work-path2" &&
+  [ ! -e "$(cat "$T/work-path1")" ] && [ ! -e "$(cat "$T/work-path2")" ]'
+(
+  yn(){ :; }
+  iptables(){ return 1; }
+  ip(){
+    case "$*" in
+      '-4 rule show'|'rule show') printf '90:\tfrom all lookup 300\n90:\tfrom 192.0.2.0/24 lookup 333\n';;
+      *'rule del'*|*'route flush'*) printf '%s\n' "$*" >>"$T/legacy-ip"; return 1;;
+      *) return 1;;
+    esac
+  }
+  legacy_check >/dev/null 2>&1
+)
+t "очистка legacy ограничивает удаление правил таблицей 300 и сохраняет маршруты" '
+  grep -Fxq -- "-4 rule del priority 90 lookup 300" "$T/legacy-ip" &&
+  ! grep -Evq -- "^-4 rule del priority (85|90|100) lookup 300$" "$T/legacy-ip"'
 
 # --- установка файлов из набора (папка репозитория)
 KIT=$(cd "$H/.." && pwd)
@@ -110,12 +152,68 @@ t "манифест включает панель" 'grep -q " web/panel.py$" "$D
 echo "свои пользователи" > "$DD/web/users.json"
 install_files >/dev/null 2>&1
 t "обновление не трогает пользователей панели" 'grep -q "свои пользователи" "$DD/web/users.json"'
+(
+  get_kit(){ touch "$T/update-started"; }
+  flock -n 8 || exit 2
+  do_update >"$T/update-lock-error" 2>&1
+) 8>"$AWG_RUN/awg-update.lock"
+update_rc=$?
+t "конкурентное обновление останавливается до загрузки" '
+  [ "$update_rc" = 1 ] && [ ! -e "$T/update-started" ] &&
+  grep -q "Не удалось получить блокировку обновления" "$T/update-lock-error"'
+(
+  get_kit(){ :; }
+  install_files(){ touch "$T/update-wrote"; }
+  tar(){ printf 'partial' > "$2"; return 1; }
+  do_update >"$T/update-error" 2>&1
+)
+update_rc=$?
+t "ошибка записи архива останавливает обновление" '[ "$update_rc" = 1 ] && [ ! -e "$T/update-wrote" ] && grep -q "Обновление отменено" "$T/update-error"'
+t "частичный архив удалён" '[ -z "$(find "$DD" -maxdepth 1 -name ".update-backup-*" -o -name "backup-*.tgz")" ]'
+t "восстановление без блокировки завершается до работы со службами" '
+  ! AWG_RUN="$T/missing-run" bash "$KIT/awg/awg-restore.sh" >"$T/restore-error" 2>&1 &&
+  grep -q "Не удалось получить блокировку восстановления" "$T/restore-error"'
+(
+  DD=$T/subnets-disable
+  mkdir -p "$DD"
+  unit_off(){ :; }
+  svc_active(){ return 1; }
+  printf '#!/bin/bash\nexit 1\n' >"$DD/subnets.sh"
+  chmod 700 "$DD/subnets.sh"
+  disable_subnets >"$T/disable-error" 2>&1
+)
+disable_rc=$?
+t "ошибка удаления правил подсетей не выдаётся за успех" '
+  [ "$disable_rc" = 1 ] && grep -q "Не удалось выключить awg-subnets" "$T/disable-error" &&
+  ! grep -q "правила с меткой владельца убраны" "$T/disable-error"'
 ( cd "$DD" && tar czf "$T/bk.tgz" --exclude=backups . )
+cp "$DD/.channel" "$T/channel-before"
+printf 'AWG_CHANNEL=branch\n' > "$DD/.channel"
 echo "# сломано" >> "$DD/failover.sh"; echo "сломано" > "$DD/web/static/app.js"; echo 9.9.9 > "$DD/VERSION"
+echo "# сломано" >> "$DD/server/awg-server-build.sh"
 echo 'MAIN=awgmain' > "$DD/awg.env.keep"; echo 'MAIN=изменено' > "$DD/awg.env"
 update_rollback "$T/bk.tgz" >/dev/null 2>&1
 t "откат: скрипты и панель возвращены" '! grep -q "# сломано" "$DD/failover.sh" && ! grep -q "^сломано" "$DD/web/static/app.js" && [ "$(cat "$DD/VERSION")" != 9.9.9 ]'
+t "откат: возвращены скрипты сборки VPS" '! grep -q "# сломано" "$DD/server/awg-server-build.sh"'
+t "откат: прежний канал обновления восстановлен" 'cmp -s "$T/channel-before" "$DD/.channel"'
 t "откат: настройки не трогаются" 'grep -q "MAIN=изменено" "$DD/awg.env"'
+(
+  get_kit(){ :; }
+  install_files(){ printf 'сломано\n' > "$DD/server/awg-server-build.sh"; return 1; }
+  AWG_YES=1 do_update >"$T/update-partial" 2>&1
+)
+update_rc=$?
+t "частичная установка приводит к откату скриптов" '
+  [ "$update_rc" = 1 ] && grep -q "обновление откатилось к" "$T/update-partial" &&
+  ! grep -q "^сломано" "$DD/server/awg-server-build.sh"'
+(
+  systemctl(){ return 1; }
+  update_rollback "$T/bk.tgz" >"$T/rollback-error" 2>&1
+)
+update_rc=$?
+t "сбой systemd при откате возвращает ошибку" '
+  [ "$update_rc" = 1 ] && grep -q "Не удалось завершить откат" "$T/rollback-error" &&
+  ! grep -q "обновление откатилось к" "$T/rollback-error"'
 echo 'MAIN=awgmain' > "$DD/awg.env"
 t "проверка после обновления: сторож работает → ок" 'TABLE= update_healthy 0 0 >/dev/null 2>&1'
 t "проверка после обновления: панель не встала → откат" '! (sleep(){ :; }; update_healthy 0 1 >/dev/null 2>&1)'
