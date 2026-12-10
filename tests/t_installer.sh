@@ -175,10 +175,29 @@ t "восстановление без блокировки завершаетс
   grep -q "Не удалось получить блокировку восстановления" "$T/restore-error"'
 ( cd "$DD" && tar czf "$T/bk.tgz" --exclude=backups . )
 echo "# сломано" >> "$DD/failover.sh"; echo "сломано" > "$DD/web/static/app.js"; echo 9.9.9 > "$DD/VERSION"
+echo "# сломано" >> "$DD/server/awg-server-build.sh"
 echo 'MAIN=awgmain' > "$DD/awg.env.keep"; echo 'MAIN=изменено' > "$DD/awg.env"
 update_rollback "$T/bk.tgz" >/dev/null 2>&1
 t "откат: скрипты и панель возвращены" '! grep -q "# сломано" "$DD/failover.sh" && ! grep -q "^сломано" "$DD/web/static/app.js" && [ "$(cat "$DD/VERSION")" != 9.9.9 ]'
+t "откат: возвращены скрипты сборки VPS" '! grep -q "# сломано" "$DD/server/awg-server-build.sh"'
 t "откат: настройки не трогаются" 'grep -q "MAIN=изменено" "$DD/awg.env"'
+(
+  get_kit(){ :; }
+  install_files(){ printf 'сломано\n' > "$DD/server/awg-server-build.sh"; return 1; }
+  AWG_YES=1 do_update >"$T/update-partial" 2>&1
+)
+update_rc=$?
+t "частичная установка приводит к откату скриптов" '
+  [ "$update_rc" = 1 ] && grep -q "обновление откатилось к" "$T/update-partial" &&
+  ! grep -q "^сломано" "$DD/server/awg-server-build.sh"'
+(
+  systemctl(){ return 1; }
+  update_rollback "$T/bk.tgz" >"$T/rollback-error" 2>&1
+)
+update_rc=$?
+t "сбой systemd при откате возвращает ошибку" '
+  [ "$update_rc" = 1 ] && grep -q "Не удалось завершить откат" "$T/rollback-error" &&
+  ! grep -q "обновление откатилось к" "$T/rollback-error"'
 echo 'MAIN=awgmain' > "$DD/awg.env"
 t "проверка после обновления: сторож работает → ок" 'TABLE= update_healthy 0 0 >/dev/null 2>&1'
 t "проверка после обновления: панель не встала → откат" '! (sleep(){ :; }; update_healthy 0 1 >/dev/null 2>&1)'

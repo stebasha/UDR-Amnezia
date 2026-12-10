@@ -29,21 +29,50 @@ fw_now(){
   for pk in unifi unifi-native unifi-network; do v=$(dpkg-query -W -f='${Version}' "$pk" 2>/dev/null) && [ -n "$v" ] && { net=$v; break; }; done
   echo "os=${os:-?} net=${net:-?}"
 }
-FWF=$D/.fwver; fw_changed=""; fw_cur=""
+fw_record(){
+  local tmp
+  tmp=$(mktemp "$D/.fwver.XXXXXX") || return 1
+  if printf '%s\n' "$fw_cur" > "$tmp" && mv -fT "$tmp" "$FWF"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+FWF=$D/.fwver; fw_changed=""; fw_cur=""; fw_first=""
 if [ "$1" = --if-needed ] || [ "$1" = --fw-check ]; then
   fw_cur=$(fw_now); fw_old=$(cat "$FWF" 2>/dev/null)
   if [ "$fw_cur" = "os=? net=?" ]; then :                         # не роутер или версии не читаются — ничего не решаем
-  elif [ -z "$fw_old" ]; then echo "$fw_cur" > "$FWF"             # первый запуск: запомнить
+  elif [ -z "$fw_old" ]; then fw_first=1
   elif [ "$fw_cur" != "$fw_old" ]; then fw_changed="$fw_old → $fw_cur"; need=1; fi
 fi
-[ "$1" = --fw-check ] && [ -z "$fw_changed" ] && exit 0
-if [ "$1" = --if-needed ] && [ $need = 0 ]; then exit 0; fi
+if { [ "$1" = --fw-check ] && [ -z "$fw_changed" ]; } ||
+   { [ "$1" = --if-needed ] && [ "$need" = 0 ]; }; then
+  [ -z "$fw_first" ] || fw_record || exit 1
+  exit 0
+fi
 [ -n "$fw_changed" ] && echo "сменилась прошивка: $fw_changed — восстанавливаю"
 
-for u in $UNITS; do [ -f "$D/$u.service" ] && cp "$D/$u.service" "$SYSD/"; done
-systemctl daemon-reload
-for u in $UNITS; do [ -f "$D/$u.service" ] && systemctl enable --now "$u" >/dev/null 2>&1 && echo "служба $u восстановлена"; done
-bk_auto && [ -x "$D/backup.sh" ] && SYSD=$SYSD "$D/backup.sh" timer
+for u in $UNITS; do
+  cp "$D/$u.service" "$SYSD/" || exit 1
+done
+systemctl daemon-reload || exit 1
+failed=0
+for u in $UNITS; do
+  if systemctl enable --now "$u" >/dev/null; then
+    echo "служба $u восстановлена"
+  else
+    echo "Не удалось восстановить службу $u" >&2
+    failed=1
+  fi
+done
+if bk_auto && ! {
+  SYSD=$SYSD "$D/backup.sh" timer &&
+    [ -f "$SYSD/awg-backup.service" ] && [ -f "$SYSD/awg-backup.timer" ] &&
+    systemctl is-active --quiet awg-backup.timer
+}; then
+  echo "Не удалось восстановить расписание резервного копирования" >&2
+  failed=1
+fi
+[ "$failed" = 0 ] || exit 1
 if ! grep -q AWGS_SHOWN $BASHRC 2>/dev/null; then
   cat >> $BASHRC <<'RC'
 alias awgs='/data/awg/status.sh'
@@ -68,16 +97,24 @@ if [ -d "$BD" ] && [ -w "$BD" ]; then
 fi
 [ -f "$D/motd.orig" ] && [ -f "$D/awg-motd.service" ] && : > /etc/motd 2>/dev/null
 if [ -n "$fw_changed" ]; then
-  echo "$fw_cur" > "$FWF"
   sleep "${FW_SETTLE:-20}"      # дать сторожу поднять туннели и маршруты
-  sum=$(timeout 180 "$D/selftest.sh" 2>/dev/null | tr -d '\033' | sed 's/\[[0-9;]*m//g' | grep -E '^Итог' | tail -n1)
+  check_rc=0
+  report=$(timeout 180 "$D/selftest.sh") || check_rc=$?
+  sum=$(printf '%s\n' "$report" | tr -d '\033' | sed 's/\[[0-9;]*m//g' | grep -E '^Итог: OK: [0-9]+ +WARN: [0-9]+ +FAIL: [0-9]+$' | tail -n1)
   sum=${sum#Итог: }
+  if [ "$check_rc" != 0 ] || [[ $sum != *' FAIL: 0' ]]; then
+    echo "Самопроверка после смены прошивки не пройдена (код $check_rc): ${sum:-нет итоговой строки}" >&2
+    exit 1
+  fi
+  fw_record || exit 1
   echo "$(date +%s)|firmware|прошивка: ${fw_changed}; службы восстановлены; самопроверка: ${sum:-не выполнена}" >> "$D/events.log"
   if { [ -r "$D/telegram.env" ] || [ -r "$D/hooks.env" ]; } && [ -x "$D/notify.sh" ]; then
     "$D/notify.sh" --html "🔄 <b>Обновилась прошивка UniFi</b> · $(hostname)
 $fw_changed
 Службы UDR-Amnezia восстановлены. Самопроверка: ${sum:-не выполнена}" >/dev/null 2>&1
   fi
-  echo "самопроверка после смены прошивки: ${sum:-не выполнена}"
+  echo "самопроверка после смены прошивки: $sum"
+elif [ -n "$fw_first" ]; then
+  fw_record || exit 1
 fi
 echo "готово; проверьте: awgctl selftest"

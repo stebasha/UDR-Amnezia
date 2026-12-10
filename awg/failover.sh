@@ -371,7 +371,7 @@ route_ok(){  # таблица PBR уже такая, как нужно: марш
   [ $ok_a = 1 ] && [ $ok_b = 1 ]
 }
 set_active(){
-  local a=${TUNS[$1]} j rc=0
+  local a=${TUNS[$1]} j
   # интерфейса ещё нет (старт до up.sh): маршрут не ставим, остаётся blackhole; цикл поставит его, когда туннель поднимется
   # в обычном проходе таблица уже верная — одно чтение вместо трёх изменений
   if ! { link_up "$a" && route_ok "$a"; }; then
@@ -382,13 +382,13 @@ set_active(){
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] && ip route del default dev "$j" table "$TABLE" 2>/dev/null; done
   fi
   if [ "$V6" = 1 ]; then
-    if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null || rc=1
+    # Сначала защитный маршрут. При ошибке установки нового туннеля прежний маршрут не удаляем.
+    ip -6 route replace unreachable default metric 200 table "$TABLE" 2>/dev/null || return 1
+    if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null || return 1
     else ip -6 route del default metric $METRIC table "$TABLE" 2>/dev/null; fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] && ip -6 route del default dev "$j" table "$TABLE" 2>/dev/null; done
-    # у активного туннеля нет IPv6: отказ сразу (устройства переходят на IPv4), а не тишина и не WAN
-    ip -6 route replace unreachable default metric 200 table "$TABLE" 2>/dev/null || rc=1
   fi
-  return "$rc"
+  return 0
 }
 
 WAN_METRIC=190
@@ -541,7 +541,7 @@ switch_to(){  # switch_to индекс тип сообщение
   # (UDP с постоянным портом — VoIP, игры, WireGuard клиентов — не восстановились бы сами)
   local prev=$idx
   if [ "$1" != "$prev" ] && { ! link_up "$next" || ! set_active "$1" || ! operation_route_ok "$next"; }; then
-    set_active "$prev" || log "не удалось восстановить маршрут через $old"
+    restore_route
     log "переключение на $next отклонено: маршрут не установлен"
     return 1
   fi
@@ -549,6 +549,7 @@ switch_to(){  # switch_to индекс тип сообщение
   [ "$idx" != "$prev" ] && ct_flush "$old"
   for k in "${!TUNS[@]}"; do OKS[$k]=0; RDEAD[$k]=0; RNEXT[$k]=0; done
   ev "$2" "$3"
+  return 0
 }
 
 # Файлы операции и ролей читаются как данные. Сторож — единственный исполнитель операций с основной таблицей.
@@ -716,9 +717,10 @@ while true; do
     if fidx=$(index_of "$f"); then
       if [ "$forced" != "$f" ]; then
         if [ "$fidx" = "$idx" ] || check "$f"; then
+          was_idx=$idx
           if switch_to "$fidx" force "ручное переключение на $f"; then
+            [ "$fidx" != "$was_idx" ] && log "ПЕРЕКЛЮЧЕНИЕ вручную на $f"
             forced=$f
-            log "ручной режим: $f"
           fi
         else
           log "ручное переключение на $f отклонено: канал не отвечает"; ev refused "канал $f не отвечает"; rm -f "$FORCEF"
@@ -743,22 +745,29 @@ while true; do
     if [ -n "$forced" ]; then
       log "канал $forced (выбран вручную) не отвечает: возвращаю автоматический режим"; rm -f "$FORCEF"; forced=""
     fi
-    cand=-1
-    for k in "${!TUNS[@]}"; do [ "$k" = "$idx" ] && continue; check "${TUNS[$k]}" && { cand=$k; break; }; done
-    if [ $cand -ge 0 ]; then
-      if [ "$cand" -eq 0 ]; then
-        switch_to "$cand" return "$active не отвечает, возврат на ${TUNS[0]}" &&
-          log "канал $active не отвечает, основной жив: возврат на ${TUNS[0]}"
+    reason="все туннели не отвечают"
+    for k in "${!TUNS[@]}"; do
+      [ "$k" = "$idx" ] && continue
+      t=${TUNS[$k]}
+      check "$t" || continue
+      reason="нет доступного маршрута через VPN"
+      if [ "$k" = 0 ]; then
+        switch_to "$k" return "$active не отвечает, возврат на $t" || continue
+        log "канал $active не отвечает, основной жив: возврат на $t"
       else
-        switch_to "$cand" switch "$active не отвечает, переход на ${TUNS[$cand]}" &&
-          log "ПЕРЕКЛЮЧЕНИЕ на запасной канал ${TUNS[$cand]}"
+        switch_to "$k" switch "$active не отвечает, переход на $t" || continue
+        log "ПЕРЕКЛЮЧЕНИЕ на запасной канал $t"
       fi
-    elif [ $both_flag -eq 0 ]; then
-      both_flag=1
-      ev both "все каналы не отвечают"
-      if ! update_wan; then log "все туннели не отвечают, прямой выход недоступен или выключен"; fi
-    else
-      update_wan
+      break
+    done
+    if [ "$fails" -ge "$FAIL_MAX" ]; then
+      if [ "$both_flag" -eq 0 ]; then
+        both_flag=1
+        ev both "$reason"
+        if ! update_wan; then log "$reason, прямой выход недоступен или выключен"; fi
+      else
+        update_wan
+      fi
     fi
   elif [ -z "$forced" ] && [ "$idx" -gt 0 ]; then
     # ---- возврат на более приоритетный ----

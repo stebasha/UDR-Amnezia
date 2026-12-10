@@ -371,43 +371,56 @@ kit_verify(){
   [ -f "$KIT/VERSION" ] && info "версия набора: $(cat "$KIT/VERSION")"
 }
 
-put(){  # put ИСТОЧНИК ЦЕЛЬ — заменить файл целиком (через .new и mv): запущенные bash-скрипты продолжают читать старую копию
-  cp "$1" "$2.new" && mv -f "$2.new" "$2"
+put(){  # put ИСТОЧНИК ЦЕЛЬ — заменить файл целиком, не прерывая чтение предыдущей версии
+  local tmp
+  tmp=$(mktemp "$2.new.XXXXXX") || return 1
+  if ! cp --preserve=mode -- "$1" "$tmp" || ! mv -fT -- "$tmp" "$2"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+put_files(){  # каталог назначения, затем исходные файлы
+  local dest=$1 f
+  shift
+  for f; do
+    [ -f "$f" ] || continue
+    put "$f" "$dest/${f##*/}" || return 1
+  done
 }
 install_files(){
-  mkdir -p "$DD"; chmod 700 "$DD"
-  local f
-  for f in "$KIT"/awg/*; do [ -f "$f" ] && put "$f" "$DD/$(basename "$f")"; done
+  mkdir -p "$DD" && chmod 700 "$DD" || return 1
+  put_files "$DD" "$KIT"/awg/* || return 1
   # веб-панель: код и страница заменяются, пользователи, сертификат и настройки панели (web/*.json, *.pem, web.conf) остаются
   if [ -d "$KIT/awg/web" ]; then
-    mkdir -p "$DD/web/static"; chmod 700 "$DD/web"
-    put "$KIT/awg/web/panel.py" "$DD/web/panel.py"; chmod 700 "$DD/web/panel.py"
+    mkdir -p "$DD/web/static" && chmod 700 "$DD/web" || return 1
+    put "$KIT/awg/web/panel.py" "$DD/web/panel.py" && chmod 700 "$DD/web/panel.py" || return 1
     # код панели по модулям (#18): web/awgweb/*.py
     if [ -d "$KIT/awg/web/awgweb" ]; then
-      mkdir -p "$DD/web/awgweb"; chmod 700 "$DD/web/awgweb"
-      for f in "$KIT"/awg/web/awgweb/*.py; do [ -f "$f" ] && put "$f" "$DD/web/awgweb/$(basename "$f")"; done
-      chmod 600 "$DD"/web/awgweb/*.py; rm -rf "$DD/web/awgweb/__pycache__"
+      mkdir -p "$DD/web/awgweb" && chmod 700 "$DD/web/awgweb" || return 1
+      put_files "$DD/web/awgweb" "$KIT"/awg/web/awgweb/*.py || return 1
+      chmod 600 "$DD"/web/awgweb/*.py && rm -rf "$DD/web/awgweb/__pycache__" || return 1
     fi
-    for f in "$KIT"/awg/web/static/*; do [ -f "$f" ] && put "$f" "$DD/web/static/$(basename "$f")"; done
-    chmod 644 "$DD"/web/static/*
+    put_files "$DD/web/static" "$KIT"/awg/web/static/* && chmod 644 "$DD"/web/static/* || return 1
   fi
   # скрипты для своего VPS: панель и vps.sh передают их на сервер (#13)
   if [ -d "$KIT/server" ]; then
-    mkdir -p "$DD/server"; chmod 700 "$DD/server"
-    for f in vps-rotate.sh audit-server.sh awg-server-build.sh awg-server-setup.sh awg-build-router.sh; do [ -f "$KIT/server/$f" ] && put "$KIT/server/$f" "$DD/server/$f"; done
+    mkdir -p "$DD/server" && chmod 700 "$DD/server" || return 1
+    put_files "$DD/server" "$KIT"/server/{vps-rotate,audit-server,awg-server-build,awg-server-setup,awg-build-router}.sh || return 1
   fi
-  chmod 755 "$DD"/*.sh; chmod 700 "$DD/notify.sh" "$DD/awg-notify.sh" "$DD/bot.sh"
-  chmod 644 "$DD"/*.service
+  chmod 755 "$DD"/*.sh && chmod 700 "$DD/notify.sh" "$DD/awg-notify.sh" "$DD/bot.sh" || return 1
+  chmod 644 "$DD"/*.service || return 1
   # юниты в репозитории ссылаются на /data/awg; при другой папке (тесты) поправить пути
-  [ "$DD" = /data/awg ] || sed -i "s#/data/awg/#$DD/#g" "$DD"/*.service
-  if [ -f "$KIT/install.sh" ]; then [ "$KIT/install.sh" -ef "$DD/install.sh" ] || put "$KIT/install.sh" "$DD/install.sh"
-  elif [ -f "$0" ] && [ "$(basename "$0")" = install.sh ] && ! [ "$0" -ef "$DD/install.sh" ]; then put "$0" "$DD/install.sh"; fi
-  [ -f "$DD/install.sh" ] && chmod 755 "$DD/install.sh"
-  [ -f "$KIT/VERSION" ] && put "$KIT/VERSION" "$DD/VERSION"
-  write_channel
+  [ "$DD" = /data/awg ] || sed -i "s#/data/awg/#$DD/#g" "$DD"/*.service || return 1
+  if [ -f "$KIT/install.sh" ]; then
+    [ "$KIT/install.sh" -ef "$DD/install.sh" ] || put "$KIT/install.sh" "$DD/install.sh" || return 1
+  elif [ -f "$0" ] && [ "$(basename "$0")" = install.sh ] && ! [ "$0" -ef "$DD/install.sh" ]; then
+    put "$0" "$DD/install.sh" || return 1
+  fi
+  [ ! -f "$DD/install.sh" ] || chmod 755 "$DD/install.sh" || return 1
+  put_files "$DD" "$KIT/VERSION" && write_channel || return 1
   ensure_aliases
   write_manifest
-  touch "$DD/.installer"
+  touch "$DD/.installer" || return 1
   ok "скрипты установлены в $DD (набор $(cat "$DD/VERSION" 2>/dev/null || echo "$INSTALLER_VERSION"))"
 }
 ensure_aliases(){
@@ -1798,6 +1811,7 @@ do_update(){ (
   title "Обновление скриптов"
   [ -f "$DD/VERSION" ] && info "сейчас: $(cat "$DD/VERSION"), будет: $(cat "$KIT/VERSION" 2>/dev/null || echo ?)"
   local bk pending u pre_route=0 pre_web=0 t
+  local -a active_units=()
   pending=$(mktemp "$DD/.update-backup-$(date +%Y%m%d-%H%M%S).XXXXXX") || {
     err "Не удалось создать файл резервной копии. Обновление отменено."
     return 1
@@ -1815,18 +1829,16 @@ do_update(){ (
   t=$(env_get TABLE); [ -n "$t" ] && ip -4 route show table "$t" 2>/dev/null | grep -q '^default dev awg' && pre_route=1
   svc_active awg-web && pre_web=1
   seed_units
-  install_files
-  local n; n=$("$DD/failover.sh" dedup 2>/dev/null | grep -o '[0-9]*$'); [ "${n:-0}" -gt 0 ] && ok "убрано дубликатов правил iptables: $n"
-  for u in $(cat "$DD/.units" 2>/dev/null); do [ -f "$DD/$u.service" ] && cp "$DD/$u.service" "$SYSD/$u.service"; done
-  systemctl daemon-reload
   for u in $(cat "$DD/.units" 2>/dev/null); do
     [ "$u" = awg-motd ] && continue
-    svc_active "$u" && { systemctl restart "$u"; ok "$u перезапущен"; }
+    svc_active "$u" && active_units+=("$u")
   done
-  if [ "${AWG_NO_ROLLBACK:-}" != 1 ] && ! update_healthy "$pre_route" "$pre_web"; then
-    update_rollback "$bk"
+  if ! install_files || ! update_units "${active_units[@]}" ||
+     { [ "${AWG_NO_ROLLBACK:-}" != 1 ] && ! update_healthy "$pre_route" "$pre_web"; }; then
+    update_rollback "$bk" "${active_units[@]}"
     return 1
   fi
+  local n; n=$("$DD/failover.sh" dedup 2>/dev/null | grep -o '[0-9]*$'); [ "${n:-0}" -gt 0 ] && ok "убрано дубликатов правил iptables: $n"
   ls -1t "$DD"/backup-*.tgz 2>/dev/null | tail -n +4 | while read -r t; do rm -f "$t"; done   # хранить 3 последние
   ok "после обновления всё работает: набор $(cat "$DD/VERSION" 2>/dev/null)"
   [ -x "$DD/drift.sh" ] && "$DD/drift.sh" save >/dev/null 2>&1 && ok "эталон правил обновлён (awgctl drift)"
@@ -1838,6 +1850,18 @@ do_update(){ (
   [ -x "$DD/audit.sh" ] && "$DD/audit.sh" | tail -n 3
   hint "Новые возможности (защита от утечек, awg-self, домены, бот, метрики, MTU…) включаются в меню: Компоненты."
 ); }
+update_units(){  # установить юниты и запустить только службы, работавшие до обновления
+  local u
+  for u in $(cat "$DD/.units" 2>/dev/null); do
+    [ -f "$DD/$u.service" ] || continue
+    put "$DD/$u.service" "$SYSD/$u.service" || return 1
+  done
+  systemctl daemon-reload || return 1
+  for u; do
+    systemctl restart "$u" || return 1
+    ok "$u перезапущен"
+  done
+}
 do_restore(){
   title "Восстановление после обновления прошивки"
   [ -x "$DD/awg-restore.sh" ] || die "нет $DD/awg-restore.sh — установка не найдена"
@@ -1872,22 +1896,24 @@ update_healthy(){  # update_healthy БЫЛ_МАРШРУТ БЫЛА_ПАНЕЛЬ 
   return 1
 }
 update_rollback(){  # вернуть код и службы из копии, сделанной перед обновлением (настройки и конфиги не трогаются)
-  local bk=$1 tmp f u
+  local bk=$1 tmp rc=0
+  shift
   warn "Откат обновления: возвращаю прежние скрипты и службы из $bk"
   tmp=$(mktemp -d) || return 1
   tar xzf "$bk" -C "$tmp" 2>/dev/null || { err "копия $bk не читается: откат невозможен, смотрите журнал"; rm -rf "$tmp"; return 1; }
-  for f in "$tmp"/*.sh "$tmp"/*.service "$tmp"/VERSION; do [ -f "$f" ] && put "$f" "$DD/$(basename "$f")"; done
+  put_files "$DD" "$tmp"/*.sh "$tmp"/*.service "$tmp"/VERSION || rc=1
   if [ -d "$tmp/web" ]; then
-    [ -f "$tmp/web/panel.py" ] && put "$tmp/web/panel.py" "$DD/web/panel.py"
-    for f in "$tmp"/web/awgweb/*.py; do [ -f "$f" ] && put "$f" "$DD/web/awgweb/$(basename "$f")"; done
-    rm -rf "$DD/web/awgweb/__pycache__"
-    for f in "$tmp"/web/static/*; do [ -f "$f" ] && put "$f" "$DD/web/static/$(basename "$f")"; done
+    put_files "$DD/web" "$tmp/web/panel.py" || rc=1
+    put_files "$DD/web/awgweb" "$tmp"/web/awgweb/*.py || rc=1
+    put_files "$DD/web/static" "$tmp"/web/static/* || rc=1
+    rm -rf "$DD/web/awgweb/__pycache__" || rc=1
   fi
-  chmod 755 "$DD"/*.sh 2>/dev/null
+  put_files "$DD/server" "$tmp"/server/{vps-rotate,audit-server,awg-server-build,awg-server-setup,awg-build-router}.sh || rc=1
   rm -rf "$tmp"
-  for u in $(cat "$DD/.units" 2>/dev/null); do [ -f "$DD/$u.service" ] && cp "$DD/$u.service" "$SYSD/$u.service"; done
-  systemctl daemon-reload
-  for u in $(cat "$DD/.units" 2>/dev/null); do [ "$u" = awg-motd ] && continue; systemctl restart "$u" 2>/dev/null; done
+  if [ "$rc" != 0 ] || ! update_units "$@"; then
+    err "Не удалось завершить откат. Резервная копия сохранена: $bk"
+    return 1
+  fi
   write_manifest
   ilog "обновление откатилось"
   err "обновление откатилось к $(cat "$DD/VERSION" 2>/dev/null). Пришлите вывод выше и $DD/update.log (если обновляли из панели) в issue."

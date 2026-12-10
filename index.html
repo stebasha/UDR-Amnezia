@@ -1417,7 +1417,7 @@ route_ok(){  # таблица PBR уже такая, как нужно: марш
   [ $ok_a = 1 ] &amp;&amp; [ $ok_b = 1 ]
 }
 set_active(){
-  local a=${TUNS[$1]} j rc=0
+  local a=${TUNS[$1]} j
 <span class="c">  # интерфейса ещё нет (старт до up.sh): маршрут не ставим, остаётся blackhole; цикл поставит его, когда туннель поднимется</span>
 <span class="c">  # в обычном проходе таблица уже верная — одно чтение вместо трёх изменений</span>
   if ! { link_up "$a" &amp;&amp; route_ok "$a"; }; then
@@ -1428,13 +1428,13 @@ set_active(){
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] &amp;&amp; ip route del default dev "$j" table "$TABLE" 2&gt;/dev/null; done
   fi
   if [ "$V6" = 1 ]; then
-    if link_up "$a" &amp;&amp; has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2&gt;/dev/null || rc=1
+<span class="c">    # Сначала защитный маршрут. При ошибке установки нового туннеля прежний маршрут не удаляем.</span>
+    ip -6 route replace unreachable default metric 200 table "$TABLE" 2&gt;/dev/null || return 1
+    if link_up "$a" &amp;&amp; has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2&gt;/dev/null || return 1
     else ip -6 route del default metric $METRIC table "$TABLE" 2&gt;/dev/null; fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] &amp;&amp; ip -6 route del default dev "$j" table "$TABLE" 2&gt;/dev/null; done
-<span class="c">    # у активного туннеля нет IPv6: отказ сразу (устройства переходят на IPv4), а не тишина и не WAN</span>
-    ip -6 route replace unreachable default metric 200 table "$TABLE" 2&gt;/dev/null || rc=1
   fi
-  return "$rc"
+  return 0
 }
 
 WAN_METRIC=190
@@ -1587,7 +1587,7 @@ switch_to(){  # switch_to индекс тип сообщение
 <span class="c">  # (UDP с постоянным портом — VoIP, игры, WireGuard клиентов — не восстановились бы сами)</span>
   local prev=$idx
   if [ "$1" != "$prev" ] &amp;&amp; { ! link_up "$next" || ! set_active "$1" || ! operation_route_ok "$next"; }; then
-    set_active "$prev" || log "не удалось восстановить маршрут через $old"
+    restore_route
     log "переключение на $next отклонено: маршрут не установлен"
     return 1
   fi
@@ -1595,6 +1595,7 @@ switch_to(){  # switch_to индекс тип сообщение
   [ "$idx" != "$prev" ] &amp;&amp; ct_flush "$old"
   for k in "${!TUNS[@]}"; do OKS[$k]=0; RDEAD[$k]=0; RNEXT[$k]=0; done
   ev "$2" "$3"
+  return 0
 }
 
 <span class="c"># Файлы операции и ролей читаются как данные. Сторож — единственный исполнитель операций с основной таблицей.</span>
@@ -1762,9 +1763,10 @@ while true; do
     if fidx=$(index_of "$f"); then
       if [ "$forced" != "$f" ]; then
         if [ "$fidx" = "$idx" ] || check "$f"; then
+          was_idx=$idx
           if switch_to "$fidx" force "ручное переключение на $f"; then
+            [ "$fidx" != "$was_idx" ] &amp;&amp; log "ПЕРЕКЛЮЧЕНИЕ вручную на $f"
             forced=$f
-            log "ручной режим: $f"
           fi
         else
           log "ручное переключение на $f отклонено: канал не отвечает"; ev refused "канал $f не отвечает"; rm -f "$FORCEF"
@@ -1789,22 +1791,29 @@ while true; do
     if [ -n "$forced" ]; then
       log "канал $forced (выбран вручную) не отвечает: возвращаю автоматический режим"; rm -f "$FORCEF"; forced=""
     fi
-    cand=-1
-    for k in "${!TUNS[@]}"; do [ "$k" = "$idx" ] &amp;&amp; continue; check "${TUNS[$k]}" &amp;&amp; { cand=$k; break; }; done
-    if [ $cand -ge 0 ]; then
-      if [ "$cand" -eq 0 ]; then
-        switch_to "$cand" return "$active не отвечает, возврат на ${TUNS[0]}" &amp;&amp;
-          log "канал $active не отвечает, основной жив: возврат на ${TUNS[0]}"
+    reason="все туннели не отвечают"
+    for k in "${!TUNS[@]}"; do
+      [ "$k" = "$idx" ] &amp;&amp; continue
+      t=${TUNS[$k]}
+      check "$t" || continue
+      reason="нет доступного маршрута через VPN"
+      if [ "$k" = 0 ]; then
+        switch_to "$k" return "$active не отвечает, возврат на $t" || continue
+        log "канал $active не отвечает, основной жив: возврат на $t"
       else
-        switch_to "$cand" switch "$active не отвечает, переход на ${TUNS[$cand]}" &amp;&amp;
-          log "ПЕРЕКЛЮЧЕНИЕ на запасной канал ${TUNS[$cand]}"
+        switch_to "$k" switch "$active не отвечает, переход на $t" || continue
+        log "ПЕРЕКЛЮЧЕНИЕ на запасной канал $t"
       fi
-    elif [ $both_flag -eq 0 ]; then
-      both_flag=1
-      ev both "все каналы не отвечают"
-      if ! update_wan; then log "все туннели не отвечают, прямой выход недоступен или выключен"; fi
-    else
-      update_wan
+      break
+    done
+    if [ "$fails" -ge "$FAIL_MAX" ]; then
+      if [ "$both_flag" -eq 0 ]; then
+        both_flag=1
+        ev both "$reason"
+        if ! update_wan; then log "$reason, прямой выход недоступен или выключен"; fi
+      else
+        update_wan
+      fi
     fi
   elif [ -z "$forced" ] &amp;&amp; [ "$idx" -gt 0 ]; then
 <span class="c">    # ---- возврат на более приоритетный ----</span>
@@ -1878,7 +1887,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 836 строк">Показать целиком · 836 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 845 строк">Показать целиком · 845 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR
@@ -1961,21 +1970,50 @@ fw_now(){
   for pk in unifi unifi-native unifi-network; do v=$(dpkg-query -W -f='${Version}' "$pk" 2&gt;/dev/null) &amp;&amp; [ -n "$v" ] &amp;&amp; { net=$v; break; }; done
   echo "os=${os:-?} net=${net:-?}"
 }
-FWF=$D/.fwver; fw_changed=""; fw_cur=""
+fw_record(){
+  local tmp
+  tmp=$(mktemp "$D/.fwver.XXXXXX") || return 1
+  if printf '%s\n' "$fw_cur" &gt; "$tmp" &amp;&amp; mv -fT "$tmp" "$FWF"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+FWF=$D/.fwver; fw_changed=""; fw_cur=""; fw_first=""
 if [ "$1" = --if-needed ] || [ "$1" = --fw-check ]; then
   fw_cur=$(fw_now); fw_old=$(cat "$FWF" 2&gt;/dev/null)
   if [ "$fw_cur" = "os=? net=?" ]; then :                         # не роутер или версии не читаются — ничего не решаем
-  elif [ -z "$fw_old" ]; then echo "$fw_cur" &gt; "$FWF"             # первый запуск: запомнить
+  elif [ -z "$fw_old" ]; then fw_first=1
   elif [ "$fw_cur" != "$fw_old" ]; then fw_changed="$fw_old → $fw_cur"; need=1; fi
 fi
-[ "$1" = --fw-check ] &amp;&amp; [ -z "$fw_changed" ] &amp;&amp; exit 0
-if [ "$1" = --if-needed ] &amp;&amp; [ $need = 0 ]; then exit 0; fi
+if { [ "$1" = --fw-check ] &amp;&amp; [ -z "$fw_changed" ]; } ||
+   { [ "$1" = --if-needed ] &amp;&amp; [ "$need" = 0 ]; }; then
+  [ -z "$fw_first" ] || fw_record || exit 1
+  exit 0
+fi
 [ -n "$fw_changed" ] &amp;&amp; echo "сменилась прошивка: $fw_changed — восстанавливаю"
 
-for u in $UNITS; do [ -f "$D/$u.service" ] &amp;&amp; cp "$D/$u.service" "$SYSD/"; done
-systemctl daemon-reload
-for u in $UNITS; do [ -f "$D/$u.service" ] &amp;&amp; systemctl enable --now "$u" &gt;/dev/null 2&gt;&amp;1 &amp;&amp; echo "служба $u восстановлена"; done
-bk_auto &amp;&amp; [ -x "$D/backup.sh" ] &amp;&amp; SYSD=$SYSD "$D/backup.sh" timer
+for u in $UNITS; do
+  cp "$D/$u.service" "$SYSD/" || exit 1
+done
+systemctl daemon-reload || exit 1
+failed=0
+for u in $UNITS; do
+  if systemctl enable --now "$u" &gt;/dev/null; then
+    echo "служба $u восстановлена"
+  else
+    echo "Не удалось восстановить службу $u" &gt;&amp;2
+    failed=1
+  fi
+done
+if bk_auto &amp;&amp; ! {
+  SYSD=$SYSD "$D/backup.sh" timer &amp;&amp;
+    [ -f "$SYSD/awg-backup.service" ] &amp;&amp; [ -f "$SYSD/awg-backup.timer" ] &amp;&amp;
+    systemctl is-active --quiet awg-backup.timer
+}; then
+  echo "Не удалось восстановить расписание резервного копирования" &gt;&amp;2
+  failed=1
+fi
+[ "$failed" = 0 ] || exit 1
 if ! grep -q AWGS_SHOWN $BASHRC 2&gt;/dev/null; then
   cat &gt;&gt; $BASHRC &lt;&lt;'RC'
 alias awgs='/data/awg/status.sh'
@@ -2000,21 +2038,29 @@ if [ -d "$BD" ] &amp;&amp; [ -w "$BD" ]; then
 fi
 [ -f "$D/motd.orig" ] &amp;&amp; [ -f "$D/awg-motd.service" ] &amp;&amp; : &gt; /etc/motd 2&gt;/dev/null
 if [ -n "$fw_changed" ]; then
-  echo "$fw_cur" &gt; "$FWF"
   sleep "${FW_SETTLE:-20}"      # дать сторожу поднять туннели и маршруты
-  sum=$(timeout 180 "$D/selftest.sh" 2&gt;/dev/null | tr -d '\033' | sed 's/\[[0-9;]*m//g' | grep -E '^Итог' | tail -n1)
+  check_rc=0
+  report=$(timeout 180 "$D/selftest.sh") || check_rc=$?
+  sum=$(printf '%s\n' "$report" | tr -d '\033' | sed 's/\[[0-9;]*m//g' | grep -E '^Итог: OK: [0-9]+ +WARN: [0-9]+ +FAIL: [0-9]+$' | tail -n1)
   sum=${sum#Итог: }
+  if [ "$check_rc" != 0 ] || [[ $sum != *' FAIL: 0' ]]; then
+    echo "Самопроверка после смены прошивки не пройдена (код $check_rc): ${sum:-нет итоговой строки}" &gt;&amp;2
+    exit 1
+  fi
+  fw_record || exit 1
   echo "$(date +%s)|firmware|прошивка: ${fw_changed}; службы восстановлены; самопроверка: ${sum:-не выполнена}" &gt;&gt; "$D/events.log"
   if { [ -r "$D/telegram.env" ] || [ -r "$D/hooks.env" ]; } &amp;&amp; [ -x "$D/notify.sh" ]; then
     "$D/notify.sh" --html "🔄 &lt;b&gt;Обновилась прошивка UniFi&lt;/b&gt; · $(hostname)
 $fw_changed
 Службы UDR-Amnezia восстановлены. Самопроверка: ${sum:-не выполнена}" &gt;/dev/null 2&gt;&amp;1
   fi
-  echo "самопроверка после смены прошивки: ${sum:-не выполнена}"
+  echo "самопроверка после смены прошивки: $sum"
+elif [ -n "$fw_first" ]; then
+  fw_record || exit 1
 fi
 echo "готово; проверьте: awgctl selftest"
 EOF
-chmod 755 /data/awg/awg-restore.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 86 строк">Показать целиком · 86 строк</button></figure>
+chmod 755 /data/awg/awg-restore.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 123 строк">Показать целиком · 123 строк</button></figure>
     <p>Запускать сейчас не нужно. Как пользоваться после обновления, описано в <a href="#p11">части 11</a>.</p>
   </div></div>
 
