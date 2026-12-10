@@ -539,7 +539,7 @@ switch_to(){  # switch_to индекс тип сообщение
   local old=${TUNS[$idx]} next=${TUNS[$1]}
   # соединения, заNATенные на адрес прежнего туннеля, иначе так и пойдут в новый туннель со старым адресом и умрут
   # (UDP с постоянным портом — VoIP, игры, WireGuard клиентов — не восстановились бы сами)
-  local prev=$idx
+  local prev=$idx k
   if [ "$1" != "$prev" ] && { ! link_up "$next" || ! set_active "$1" || ! operation_route_ok "$next"; }; then
     restore_route
     log "переключение на $next отклонено: маршрут не установлен"

@@ -174,12 +174,15 @@ t "восстановление без блокировки завершаетс
   ! AWG_RUN="$T/missing-run" bash "$KIT/awg/awg-restore.sh" >"$T/restore-error" 2>&1 &&
   grep -q "Не удалось получить блокировку восстановления" "$T/restore-error"'
 ( cd "$DD" && tar czf "$T/bk.tgz" --exclude=backups . )
+cp "$DD/.channel" "$T/channel-before"
+printf 'AWG_CHANNEL=branch\n' > "$DD/.channel"
 echo "# сломано" >> "$DD/failover.sh"; echo "сломано" > "$DD/web/static/app.js"; echo 9.9.9 > "$DD/VERSION"
 echo "# сломано" >> "$DD/server/awg-server-build.sh"
 echo 'MAIN=awgmain' > "$DD/awg.env.keep"; echo 'MAIN=изменено' > "$DD/awg.env"
 update_rollback "$T/bk.tgz" >/dev/null 2>&1
 t "откат: скрипты и панель возвращены" '! grep -q "# сломано" "$DD/failover.sh" && ! grep -q "^сломано" "$DD/web/static/app.js" && [ "$(cat "$DD/VERSION")" != 9.9.9 ]'
 t "откат: возвращены скрипты сборки VPS" '! grep -q "# сломано" "$DD/server/awg-server-build.sh"'
+t "откат: прежний канал обновления восстановлен" 'cmp -s "$T/channel-before" "$DD/.channel"'
 t "откат: настройки не трогаются" 'grep -q "MAIN=изменено" "$DD/awg.env"'
 (
   get_kit(){ :; }

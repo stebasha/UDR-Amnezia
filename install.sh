@@ -419,7 +419,7 @@ install_files(){
   [ ! -f "$DD/install.sh" ] || chmod 755 "$DD/install.sh" || return 1
   put_files "$DD" "$KIT/VERSION" && write_channel || return 1
   ensure_aliases
-  write_manifest
+  write_manifest || return 1
   touch "$DD/.installer" || return 1
   ok "скрипты установлены в $DD (набор $(cat "$DD/VERSION" 2>/dev/null || echo "$INSTALLER_VERSION"))"
 }
@@ -1259,9 +1259,21 @@ conf_of(){ case "$1" in "$MAIN") echo main.conf;; "$BACKUP_NAME") echo backup.co
 valid_domain(){ [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; }
 list_tunnels(){ echo "$MAIN $(env_get BACKUP) $(env_get TUNNELS_EXTRA)" | tr -s ' ' '\n' | grep -v '^$'; }
 
-write_manifest(){
-  ( cd "$DD" && sha256sum ./*.sh ./*.service ./server/*.sh ./web/panel.py ./web/awgweb/*.py ./web/static/* 2>/dev/null | sed 's#\./##' > .manifest ); chmod 600 "$DD/.manifest" 2>/dev/null
-}
+write_manifest(){ (
+  cd "$DD" || return 1
+  shopt -s nullglob
+  local tmp f
+  local -a files=()
+  for f in *.sh *.service server/*.sh web/panel.py web/awgweb/*.py web/static/*; do
+    [ ! -f "$f" ] || files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 1
+  tmp=$(mktemp .manifest.XXXXXX) || return 1
+  if ! sha256sum -- "${files[@]}" > "$tmp" || ! mv -fT -- "$tmp" .manifest; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+); }
 do_verify(){
   title "Проверка файлов установки"
   [ -f "$DD/.manifest" ] || die "нет $DD/.manifest: установка не выполнялась этим установщиком (или версия старее 1.2)."
@@ -1512,7 +1524,7 @@ port_busy(){ ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]$1\$"; }
 step_web(){
   title "Веб-панель управления"
   command -v python3 >/dev/null || { err "на роутере нет python3: панель не запустится. Проверьте: python3 --version"; return 1; }
-  [ -f "$DD/web/panel.py" ] || { get_kit; install_files; }
+  [ -f "$DD/web/panel.py" ] || { get_kit; install_files || return 1; }
   say "  ${D}Панель в стиле UniFi: состояние каналов, схема, графики, туннели (тест, переключение, конфиги), домены и исключения,${N}"
   say "  ${D}инструменты (диагностика, MTU, проверка домена), журналы, Telegram, службы, резервные копии, пользователи и 2FA.${N}"
   say "  ${D}Слушает только LAN-адрес роутера ($(lan_ip)), HTTPS с самоподписанным сертификатом; из интернета недоступна.${N}"
@@ -1720,7 +1732,7 @@ wizard(){
   SCEN=$(echo ABC | cut -c"$a")
   ilog "сценарий $SCEN"
   get_kit
-  install_files
+  install_files || die "не удалось установить комплект"
   step_bins
 
   env_set MAIN "$MAIN"
@@ -1909,12 +1921,16 @@ update_rollback(){  # вернуть код и службы из копии, с�
     rm -rf "$DD/web/awgweb/__pycache__" || rc=1
   fi
   put_files "$DD/server" "$tmp"/server/{vps-rotate,audit-server,awg-server-build,awg-server-setup,awg-build-router}.sh || rc=1
+  if [ -f "$tmp/.channel" ]; then
+    put "$tmp/.channel" "$DD/.channel" || rc=1
+  else
+    rm -f -- "$DD/.channel" || rc=1
+  fi
   rm -rf "$tmp"
-  if [ "$rc" != 0 ] || ! update_units "$@"; then
+  if [ "$rc" != 0 ] || ! update_units "$@" || ! write_manifest; then
     err "Не удалось завершить откат. Резервная копия сохранена: $bk"
     return 1
   fi
-  write_manifest
   ilog "обновление откатилось"
   err "обновление откатилось к $(cat "$DD/VERSION" 2>/dev/null). Пришлите вывод выше и $DD/update.log (если обновляли из панели) в issue."
 }
@@ -1966,7 +1982,7 @@ menu_tunnels(){
     case $a in
       1) cp -p "$DD/main.conf" "$DD/main.conf.prev" 2>/dev/null; get_conf main.conf "новый конфиг основного туннеля" new && bring_up_and_test "$MAIN" "основной туннель"
          [ -f "$DD/main.conf.prev" ] && hint "прежний конфиг: $DD/main.conf.prev (содержит ключ; удалите, когда новый проверен: shred -u $DD/main.conf.prev)";;
-      2) get_kit; install_files; env_set BACKUP "$BACKUP_NAME"; [ -f "$DD/backup.conf" ] && cp -p "$DD/backup.conf" "$DD/backup.conf.prev"; step_vps backup.conf; bring_up_and_test "$BACKUP_NAME" "запасной туннель"; step_watchdog; yn "Проверить переключение?" Y && test_switch;;
+      2) get_kit; install_files || { err "не удалось установить комплект"; continue; }; env_set BACKUP "$BACKUP_NAME"; [ -f "$DD/backup.conf" ] && cp -p "$DD/backup.conf" "$DD/backup.conf.prev"; step_vps backup.conf; bring_up_and_test "$BACKUP_NAME" "запасной туннель"; step_watchdog; yn "Проверить переключение?" Y && test_switch;;
       3) env_set BACKUP ""; step_watchdog; ip link del "$BACKUP_NAME" 2>/dev/null; "$DD/failover.sh" forget "$BACKUP_NAME"; ok "работаем без запасного туннеля, его правила убраны";;
       4) step_extra_tunnel;;
       5) remove_extra_tunnel;;
@@ -2095,7 +2111,7 @@ main(){
   case "${1:-}" in --status|--help|-h|--verify|--dry-run|--plan|--selftest|--bins-check) ;; *) open_tty;; esac
   case "${1:-}" in
     --update)       need_root; do_update;;
-    --web)          need_root; [ -f "$DD/awg.env" ] || die "сначала установите набор: запустите install.sh без ключей"; get_kit; install_files; step_web;;
+    --web)          need_root; [ -f "$DD/awg.env" ] || die "сначала установите набор: запустите install.sh без ключей"; get_kit; install_files || die "не удалось установить комплект"; step_web;;
     --restore)      need_root; do_restore;;
     --status)       [ -x "$DD/status.sh" ] && exec "$DD/status.sh" || die "панель не установлена";;
     --selftest)     [ -x "$DD/selftest.sh" ] || die "самопроверка не установлена"; shift; "$DD/selftest.sh" "$@" | show_check;;
