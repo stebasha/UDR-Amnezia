@@ -12,7 +12,7 @@
 set -euo pipefail
 AWG_GO_REF=${AWG_GO_REF:-v3.1.20260828}
 AWG_TOOLS_REF=${AWG_TOOLS_REF:-v3.1.20260812}
-GO_FALLBACK=${GO_FALLBACK:-1.25.14}
+GO_FALLBACK=${GO_FALLBACK:-1.26.12}
 OUT=${OUT:-/root/awgbuild/router}
 SRC=${SRC:-/root/awgbuild/src-router}
 [ -d /data/unifi-core ] && { echo "Это роутер UniFi: собирайте на VPS или компьютере с Ubuntu/Debian"; exit 1; }

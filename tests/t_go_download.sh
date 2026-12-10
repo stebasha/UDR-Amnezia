@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf -- "$T"' EXIT
-GO_FALLBACK=1.25.14
+GO_FALLBACK=1.26.12
 fixture_archive=go$GO_FALLBACK.linux-amd64.tar.gz
 mkdir -p "$T/fixture/go/bin"
 printf '#!/bin/sh\nexit 0\n' >"$T/fixture/go/bin/go"
