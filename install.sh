@@ -1019,11 +1019,11 @@ test_switch(){
 #   1) ip rule  from <подсеть> lookup main suppress_prefixlength 0   (приоритет 6100)
 #        адреса, до которых есть обычный маршрут (роутер, LAN, другие VPN-подсети), остаются локальными;
 #   2) ip rule  from <подсеть> lookup <ТАБЛИЦА PBR>                  (приоритет 6101)
-#        всё остальное (интернет) уходит в таблицу PBR, где лежит маршрут сторожа на AWG-туннель;
+#        в режиме all — весь интернет, в режиме policy — пакеты, сохранившие метку после списков и исключений;
 #   3) маршрут  <подсеть> dev <интерфейс VPN-сервера> в таблице PBR
 #        устройства LAN под PBR по-прежнему достают клиентов VPN-сервера.
 # NAT (MASQUERADE на туннеле) и FORWARD уже делает сторож для любых источников.
-# Правила привязаны к подсети, а не к метке UniFi: от настроек Policy-Based Routes они не зависят.
+# Подсети и режим берутся из awg.env, основную метку в режиме policy проставляет awg-guard.
 # UniFi при перепровижнинге может стереть правила, поэтому служба сверяет их каждые 5 секунд.
 net_of(){  # 192.168.3.5/24 → 192.168.3.0/24
   local ip=${1%/*} p=${1#*/} a b c d n m
@@ -1070,13 +1070,17 @@ legacy_subnet_check(){  # старые самодельные решения, к
 }
 
 step_subnets(){
-  title "Клиенты VPN-сервера роутера через туннель"
+  title "Маршрутизация клиентов VPN-сервера роутера"
   local cur t s x n cand good=() seen=" " l
   t=$(env_get TABLE)
   [ -n "$t" ] || { err "таблица PBR ещё не определена: сначала шаг «Профиль-рельса и правило PBR»."; return 1; }
   cur=$(env_get EXTRA_SUBNETS)
-  say "  ${D}Все устройства из указанной подсети (клиенты WireGuard Server, Teleport…) будут выходить в интернет через AWG-туннель.${N}"
-  say "  ${D}Обращения к самому роутеру и к локальным адресам остаются локальными. Правила привязаны к подсети, а не к настройкам PBR в UniFi.${N}"
+  if [ "$(env_get EXTRA_SUBNETS_MODE)" = policy ]; then
+    say "  ${D}Указанные подсети используют общие правила «Что идёт через туннель».${N}"
+  else
+    say "  ${D}Весь интернет-трафик указанных подсетей идёт через AWG-туннель.${N}"
+  fi
+  say "  ${D}Обращения к роутеру и локальным адресам остаются локальными.${N}"
   legacy_subnet_check
   cand=$(subnet_candidates)
   if [ -n "$cand" ]; then
@@ -1111,7 +1115,7 @@ step_subnets(){
         *)     info "$(printf '%s' "${l#INFO}" | sed 's/^ *//')";;
       esac
     done
-    hint "Проверка с клиента: подключитесь к VPN-серверу роутера, откройте 2ip.io. Должен быть IP туннеля, а не провайдера."
+    hint "Проверка с клиента: подключитесь к VPN-серверу и проверьте маршруты к адресам из разных категорий выбранной политики."
     hint "Повторная проверка на роутере: $DD/subnets.sh check"
   else
     unit_off awg-subnets
@@ -1761,7 +1765,11 @@ summary(){
   title "Готово"
   local t u act=""; t=$(env_get TABLE)
   say "  Установлено в ${B}$DD${N}. Таблица PBR ${B}$t${N}, туннели: ${B}$(list_tunnels | tr '\n' ' ')${N}."
-  [ -n "$(env_get EXTRA_SUBNETS)" ] && say "  Через туннель идут и клиенты VPN-сервера роутера: ${B}$(env_get EXTRA_SUBNETS)${N} (проверка: $DD/subnets.sh check)."
+  if [ -n "$(env_get EXTRA_SUBNETS)" ]; then
+    local subnet_mode; subnet_mode=$(env_get EXTRA_SUBNETS_MODE)
+    if [ "$subnet_mode" = policy ]; then subnet_mode="по общим правилам"; else subnet_mode="весь интернет через туннель"; fi
+    say "  Подсети VPN-сервера: ${B}$(env_get EXTRA_SUBNETS)${N} ($subnet_mode, проверка: $DD/subnets.sh check)."
+  fi
   for u in awg-guard awg-self awg-bot awg-ha awg-metrics awg-notify awg-web; do svc_active "$u" && act="$act ${u#awg-}"; done
   [ -n "$act" ] && say "  Включены службы:${B}$act${N}."
   svc_active awg-web && say "  Веб-панель: ${C}$(web_url)${N}"
