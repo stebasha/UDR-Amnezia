@@ -48,8 +48,9 @@ is_active(){ local f; for f in "$STATEB" "$STATEB"-*; do [ -f "$f" ] && grep -qx
 
 # measure ТУННЕЛЬ НАЧАЛО → M_OK M_HS M_LOSS M_RTT M_MBPS M_SCORE
 measure(){
-  local t=$1 t0=$2 i a c ok=0 n=0 sum=0 out https_ok=0 https_n=0 https_loss
+  local t=$1 t0=$2 i a c ok=0 n=0 sum=0 out https_ok=0 https_n=0 https_loss round
   M_OK=0; M_HS=-1; M_LOSS=100; M_RTT=0; M_MBPS=0; M_SCORE=0
+  M_HTTPS_MIN=3; M_PATH_LOSS=100; M_PATH_LIMIT=15
   if [ "${3:-}" != base ]; then
     # Канал без PersistentKeepalive может ждать первый пакет перед handshake.
     curl -sk -o /dev/null --connect-timeout 2 -m 2 --interface "$t" https://1.1.1.1/ 2>/dev/null
@@ -60,13 +61,16 @@ measure(){
   # Два прохода по независимым узлам: одиночный таймаут не бракует набор,
   # а одиночный успешный ответ не делает нестабильный набор рабочим.
   for i in 1 2; do
+    round=0
     for a in $TARGETS; do
       https_n=$((https_n+1))
       if c=$(curl -sk -o /dev/null --connect-timeout 2 -m 3 --interface "$t" -w '%{http_code}' "https://$a/" 2>/dev/null) &&
          [[ $c =~ ^[1-5][0-9]{2}$ ]]; then
         https_ok=$((https_ok+1))
+        round=$((round+1))
       fi
     done
+    [ "$round" -ge "$M_HTTPS_MIN" ] || M_HTTPS_MIN=$round
   done
   [ "$https_ok" -ge 2 ] && [ $((https_ok*2)) -ge "$https_n" ] || return 0
   https_loss=$(( (https_n-https_ok)*100/https_n ))
@@ -82,7 +86,9 @@ measure(){
       ok=$((ok+1)); sum=$(( sum + $(awk -v x="$c" 'BEGIN{printf "%d", x*1000+0.5}') ))
     done; done
     M_LOSS=$(( (n-ok)*100/n )); [ $ok -gt 0 ] && M_RTT=$(( sum/ok ))
+    M_PATH_LIMIT=33  # один из трёх TCP-узлов может не принимать соединения
   fi
+  M_PATH_LOSS=$M_LOSS
   [ "$https_loss" -le "$M_LOSS" ] || M_LOSS=$https_loss
   if [ "$TUNE_SPEED" = yes ]; then
     c=$(curl -s -o /dev/null -m 15 --interface "$t" -w '%{speed_download}' "$SPEED_URL/__down?bytes=5000000" 2>/dev/null)
@@ -170,11 +176,12 @@ cmd=${1:-help}; shift
 case "$cmd" in
   verify)
     [[ ${1:-} =~ ^awg[a-z0-9]{1,10}$ && ${2:-} =~ ^[0-9]+$ ]] || exit 2
-    TUNE_SPEED=no measure "$1" "$2"
-    [ "$M_OK" = 1 ] && [ "$M_LOSS" -le 15 ] || exit 1
-    sleep "${TUNE_STABILITY_PAUSE:-15}"
-    TUNE_SPEED=no measure "$1" "$2"
-    [ "$M_OK" = 1 ] && [ "$M_LOSS" -le 15 ]; exit $?;;
+    for pass in 1 2; do
+      [ "$pass" = 1 ] || sleep "${TUNE_STABILITY_PAUSE:-15}"
+      TUNE_SPEED=no measure "$1" "$2"
+      [ "$M_OK" = 1 ] && [ "$M_HTTPS_MIN" -ge 2 ] && [ "$M_PATH_LOSS" -le "$M_PATH_LIMIT" ] || exit 1
+    done
+    exit 0;;
   recover)
     T=${1:-}; MODE=client
     [[ $T =~ ^awg[a-z0-9]{1,10}$ ]] || die "неверное имя туннеля"
