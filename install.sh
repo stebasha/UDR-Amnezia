@@ -1136,9 +1136,7 @@ step_subnets(){
     hint "Проверка с клиента: подключитесь к VPN-серверу и проверьте маршруты к адресам из разных категорий выбранной политики."
     hint "Повторная проверка на роутере: $DD/subnets.sh check"
   else
-    unit_off awg-subnets
-    [ -x "$DD/subnets.sh" ] && "$DD/subnets.sh" remove
-    ok "подсети отключены, правила убраны"
+    disable_subnets
   fi
 }
 
@@ -1706,6 +1704,15 @@ seed_units(){  # установки до 1.2.0 не вели список слу
   done
   return 0
 }
+disable_subnets(){
+  unit_off awg-subnets
+  if svc_active awg-subnets || ! [ -x "$DD/subnets.sh" ] || ! "$DD/subnets.sh" remove; then
+    err "Не удалось выключить awg-subnets и убрать его правила."
+    return 1
+  fi
+  ok "awg-subnets выключен, правила с меткой владельца убраны"
+  hint "Старые правила без метки владельца сохранены. При необходимости проверьте их через ip -4 rule show."
+}
 disable_service(){
   local a u opts=() x
   for x in awg-web awg-bot awg-ha awg-metrics awg-notify awg-guard awg-self awg-subnets; do [ -f "$SYSD/$x.service" ] && opts+=("$x"); done
@@ -1716,7 +1723,7 @@ disable_service(){
   case $u in
     awg-self)    disable_self; env_set UI_FIX no;;
     awg-guard)   unit_off awg-guard; [ -x "$DD/guard.sh" ] && "$DD/guard.sh" remove; env_set LEAK_GUARD no; ok "awg-guard выключен, правила убраны";;
-    awg-subnets) unit_off awg-subnets; [ -x "$DD/subnets.sh" ] && "$DD/subnets.sh" remove; ok "awg-subnets выключен, правила убраны (список подсетей в awg.env сохранён)";;
+    awg-subnets) disable_subnets;;
     *)           unit_off "$u"; ok "$u выключен";;
   esac
 }

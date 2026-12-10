@@ -62,8 +62,14 @@ ip -4 rule add from 203.0.113.0/24 lookup 179 priority 6101
 bash "$H/../awg/subnets.sh" apply
 ip -4 -N rule show | grep -E '^6101:.*from 192\.0\.2\.0/24 lookup 178 proto 98' >/dev/null
 ip -4 -N route show table 178 | grep -E '^192\.0\.2\.0/24 dev wgsrv1 .*proto 98' >/dev/null
+ip link add wgsrv2 type dummy
+ip link set wgsrv2 up
+ip -4 addr del 192.0.2.1/24 dev wgsrv1
+ip -4 addr add 192.0.2.1/24 dev wgsrv2
+bash "$H/../awg/subnets.sh" apply
+ip -4 -N route show table 178 | grep -E '^192\.0\.2\.0/24 dev wgsrv2 .*proto 98' >/dev/null
 bash "$H/../awg/subnets.sh" remove
 if ip -4 -N rule show | grep -E '^6101:.*from 192\.0\.2\.0/24' >/dev/null; then exit 1; fi
 if ip -4 -N route show table 178 | grep -E '^192\.0\.2\.0/24 ' >/dev/null; then exit 1; fi
 ip -4 rule show | grep -E '^6101:.*from 203\.0\.113\.0/24 lookup 179' >/dev/null
-echo "netns: subnets удаляет своё правило с протоколом 98 и сохраняет чужой приоритет 6101"
+echo "netns: subnets переносит свой маршрут, удаляет своё правило и сохраняет чужой приоритет 6101"

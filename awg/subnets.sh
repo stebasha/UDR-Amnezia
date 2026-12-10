@@ -125,10 +125,30 @@ cleanup_routes(){
   }' <<< "$routes")
   return 0
 }
+ensure_return_route(){  # совпадающий маршрут годится, а при смене dev убираем только свой
+  local s=$1 i=$2 snapshot=$3 dst field dev attributes old="" foreign=no
+  while read -r dst field dev attributes; do
+    [[ $dst == */* || -z "$dst" ]] || dst+=/32
+    [ "$dst" = "$s" ] && [ "$field" = dev ] || continue
+    [ "$dev" != "$i" ] || return 0
+    if [[ " $attributes " == *" proto $OWN_PROTO "* ]]; then old=$dev
+    else foreign=yes; fi
+  done <<< "$snapshot"
+  [ "$foreign" = no ] || return 1
+  if [ -n "$old" ]; then
+    ip -4 route del "$s" dev "$old" proto "$OWN_PROTO" table "$TABLE" 2>/dev/null || return 1
+  fi
+  ip -4 route add "$s" dev "$i" proto "$OWN_PROTO" table "$TABLE" 2>/dev/null && return 0
+  if [ -n "$old" ]; then
+    ip -4 route add "$s" dev "$old" proto "$OWN_PROTO" table "$TABLE" 2>/dev/null ||
+      printf 'awg-subnets: не удалось восстановить маршрут %s через %s в таблице %s\n' "$s" "$old" "$TABLE" >&2
+  fi
+  return 1
+}
 apply_body(){
   load
   [ -n "$TABLE" ] && [ "$TABLE" != 0 ] || return 0
-  local R RT s i mask dst field dev proto=$OWN_PROTO
+  local R RT s i mask proto=$OWN_PROTO
   if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
     [ -n "$MARK" ] && [[ ! $MARK =~ ^(0x0+|0+)(/.*)?$ ]] || return 1
     proto=$OWN_POLICY_PROTO
@@ -138,20 +158,11 @@ apply_body(){
     # Старое немаркированное правило может быть чужим. Не меняем политику, пока оно конфликтует.
     legacy_conflict "$R" "$s" && return 1
   done
-  [ -z "$EXTRA_SUBNETS" ] || RT=$(ip -4 route show table "$TABLE" 2>/dev/null)
+  [ -z "$EXTRA_SUBNETS" ] || RT=$(ip -4 -N route show table "$TABLE" 2>/dev/null)
   for s in $EXTRA_SUBNETS; do
     rule_in "$R" "$P_LOCAL" "$s" 254 || ip -4 rule add from "$s" lookup main suppress_prefixlength 0 priority "$P_LOCAL" proto "$OWN_PROTO" 2>/dev/null || return 1
     i=$(sub_iface "$s")
-    if [ -n "$i" ]; then
-      # Чужой совпадающий маршрут можно использовать. При другом назначении add вернёт ошибку, не перезаписывая его.
-      while read -r dst field dev _; do
-        [[ $dst == */* || -z "$dst" ]] || dst+=/32
-        [ "$dst" = "$s" ] && [ "$field" = dev ] && [ "$dev" = "$i" ] && break
-      done <<< "$RT"
-      if [ "$dst" != "$s" ] || [ "$field" != dev ] || [ "$dev" != "$i" ]; then
-        ip -4 route add "$s" dev "$i" proto "$OWN_PROTO" table "$TABLE" 2>/dev/null || return 1
-      fi
-    fi
+    [ -z "$i" ] || ensure_return_route "$s" "$i" "$RT" || return 1
     if ! rule_in "$R" "$P_PBR" "$s" "$TABLE"; then
       if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
         mask=${MARK#*/}; [ "$mask" != "$MARK" ] || mask=0xffffffff

@@ -52,6 +52,7 @@ case "$1 $2" in
     fi;;
   "route add")
     f=$S/rt-${!#}
+    [ ! -e "$S/reject-add-$5" ] || exit 2
     if grep -Fq "$3 " "$f" 2>/dev/null; then exit 2; fi
     echo "$3 dev $5 proto $7 scope link" >> "$f";;
   "route del")
@@ -76,6 +77,13 @@ ck "подсеть: правило 6100 (локальное остаётся л�
 ck "подсеть: маршрут к клиентам VPN-сервера в таблице PBR" 'grep -qx "192.168.3.0/24 dev wgsrv1 proto 98 scope link" "$STUB/rt-178"'
 : > "$STUB/ip.log"; $G apply
 ck "обычный проход: ничего не добавляется и не переписывается (только чтение)" '! grep -qE "rule (add|del)|route (add|replace|del)" "$STUB/ip.log" && [ "$(grep -c . "$STUB/ip.log")" -le 4 ]'
+printf '192.168.3.0/24 wgsrv2\n' > "$STUB/vpn"
+touch "$STUB/reject-add-wgsrv2"
+ck "при отказе публикации нового маршрута возвращается прежний" '! $G apply && grep -Fxq "192.168.3.0/24 dev wgsrv1 proto 98 scope link" "$STUB/rt-178"'
+rm -f "$STUB/reject-add-wgsrv2"
+ck "при смене интерфейса собственный маршрут переносится на новый dev" '$G apply && grep -Fxq "192.168.3.0/24 dev wgsrv2 proto 98 scope link" "$STUB/rt-178" && ! grep -q wgsrv1 "$STUB/rt-178"'
+printf '192.168.3.0/24 wgsrv1\n' > "$STUB/vpn"
+ck "собственный маршрут можно вернуть на первоначальный dev" '$G apply && grep -Fxq "192.168.3.0/24 dev wgsrv1 proto 98 scope link" "$STUB/rt-178" && ! grep -q wgsrv2 "$STUB/rt-178"'
 printf '6100:\tfrom 192.168.3.0/24 lookup main suppress_prefixlength 0 proto 98\n' >> "$STUB/rules"
 $G apply
 ck "лишняя копия правила убрана" '[ "$(nr 6100 192.168.3.0/24 main)" = 1 ]'
@@ -119,7 +127,8 @@ ck "при ошибке удаления своего правила соотв�
 rm -f "$STUB/reject_del"
 ck "повтор удаления убирает свои правила и маршрут" '$G remove && ! grep -q "192.168.3.0/24" "$STUB/rules" && ! grep -q "192.168.3.0/24" "$STUB/rt-179"'
 printf '192.168.3.0/24 dev admin0 proto 4 scope link\n' >> "$STUB/rt-179"
-ck "конфликтующий чужой маршрут не перезаписывается" '! $G apply && grep -q "^192.168.3.0/24 dev admin0 proto 4" "$STUB/rt-179" && ! grep -q "fwmark" "$STUB/rules"'
+: > "$STUB/ip.log"
+ck "конфликтующий чужой маршрут не изменяется" '! $G apply && grep -q "^192.168.3.0/24 dev admin0 proto 4" "$STUB/rt-179" && ! grep -q "fwmark" "$STUB/rules" && ! grep -qE "route (add|replace|del)" "$STUB/ip.log"'
 printf '192.168.3.0/24 dev wgsrv1 proto 98 scope link\n' > "$STUB/rt-180"
 ck "осиротевший маршрут владельца убирается после повторного запуска" '$G remove && ! grep -q "192.168.3.0/24" "$STUB/rt-180" && grep -q "^192.168.3.0/24 dev admin0 proto 4" "$STUB/rt-179"'
 echo "== subnets: ошибок $fails"; [ $fails = 0 ]

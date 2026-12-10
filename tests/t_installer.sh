@@ -173,6 +173,19 @@ t "частичный архив удалён" '[ -z "$(find "$DD" -maxdepth 1 -
 t "восстановление без блокировки завершается до работы со службами" '
   ! AWG_RUN="$T/missing-run" bash "$KIT/awg/awg-restore.sh" >"$T/restore-error" 2>&1 &&
   grep -q "Не удалось получить блокировку восстановления" "$T/restore-error"'
+(
+  DD=$T/subnets-disable
+  mkdir -p "$DD"
+  unit_off(){ :; }
+  svc_active(){ return 1; }
+  printf '#!/bin/bash\nexit 1\n' >"$DD/subnets.sh"
+  chmod 700 "$DD/subnets.sh"
+  disable_subnets >"$T/disable-error" 2>&1
+)
+disable_rc=$?
+t "ошибка удаления правил подсетей не выдаётся за успех" '
+  [ "$disable_rc" = 1 ] && grep -q "Не удалось выключить awg-subnets" "$T/disable-error" &&
+  ! grep -q "правила с меткой владельца убраны" "$T/disable-error"'
 ( cd "$DD" && tar czf "$T/bk.tgz" --exclude=backups . )
 cp "$DD/.channel" "$T/channel-before"
 printf 'AWG_CHANNEL=branch\n' > "$DD/.channel"
