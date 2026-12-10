@@ -723,19 +723,80 @@ CONF
   echo "Созданы $ETC/server.conf и $OUT/client.conf"
 fi
 
-cat &gt; /usr/local/bin/awg-up.sh &lt;&lt;UP
-<span class="c">#!/bin/bash</span>
-ip link show awg0 &gt;/dev/null 2&gt;&amp;1 &amp;&amp; exit 0
-amneziawg-go awg0
-for k in 1 2 3 4 5 6 7 8 9 10; do ip link show awg0 &gt;/dev/null 2&gt;&amp;1 &amp;&amp; break; sleep 0.3; done
-awg setconf awg0 $ETC/server.conf
-ip addr add $SUBNET.1/24 dev awg0
-ip link set awg0 up mtu $MTU
-IFACE=\$(ip -4 route show default | awk '{print \$5; exit}')
-iptables -w 10 -t nat -C POSTROUTING -s $SUBNET.0/24 -o \$IFACE -j MASQUERADE 2&gt;/dev/null || iptables -w 10 -t nat -A POSTROUTING -s $SUBNET.0/24 -o \$IFACE -j MASQUERADE
-iptables -w 10 -C FORWARD -i awg0 -j ACCEPT 2&gt;/dev/null || iptables -w 10 -I FORWARD -i awg0 -j ACCEPT
-iptables -w 10 -C FORWARD -o awg0 -j ACCEPT 2&gt;/dev/null || iptables -w 10 -I FORWARD -o awg0 -j ACCEPT
+write_awg_up(){
+  printf '#!/bin/bash\nCONF=%q\nSUBNET=%q\nMTU=%q\n' "$ETC/server.conf" "$SUBNET" "$MTU"
+  cat &lt;&lt;'UP'
+set -o pipefail
+
+fail(){ printf 'awg0: %s\n' "$*" &gt;&amp;2; exit 1; }
+rule(){
+  local action=$1 table=$2
+  shift 2
+  iptables -w 10 -t "$table" "$action" "$@"
+}
+ensure_rule(){
+  local added=$1 action=$2 rc
+  shift 2
+  rule -C "$@" 2&gt;/dev/null &amp;&amp; return 0
+  rc=$?
+  [ "$rc" = 1 ] || fail "не удалось проверить правило $*"
+  rule "$action" "$@" || fail "не удалось установить правило $*"
+  printf -v "$added" '%s' 1
+}
+cleanup(){
+  local status=$?
+  [ "$status" != 0 ] || return 0
+  [ "$added_out" = 0 ] || rule -D "${forward_out[@]}" || echo "awg0: не удалось убрать правило FORWARD -o" &gt;&amp;2
+  [ "$added_in" = 0 ] || rule -D "${forward_in[@]}" || echo "awg0: не удалось убрать правило FORWARD -i" &gt;&amp;2
+  [ "$added_nat" = 0 ] || rule -D "${nat[@]}" || echo "awg0: не удалось убрать правило MASQUERADE" &gt;&amp;2
+  if [ "$creating" = 1 ] &amp;&amp; ip link show dev awg0 &gt;/dev/null 2&gt;&amp;1; then
+    ip link del dev awg0 || echo "awg0: не удалось удалить интерфейс" &gt;&amp;2
+  fi
+}
+
+exec 9&gt;"${AWG_RUN:-/run}/awg-server-up.lock" || fail "не удалось открыть блокировку запуска"
+flock -w 10 9 || fail "другая операция запуска уже выполняется"
+iface=$(ip -4 route show default | awk '{for (i=1; i&lt;NF; i++) if ($i=="dev") {print $(i+1); exit}}') ||
+  fail "не удалось определить внешний интерфейс"
+[ -n "$iface" ] &amp;&amp; [ "$iface" != awg0 ] || fail "нет подходящего маршрута по умолчанию"
+nat=(nat POSTROUTING -s "$SUBNET.0/24" -o "$iface" -j MASQUERADE)
+forward_in=(filter FORWARD -i awg0 -j ACCEPT)
+forward_out=(filter FORWARD -o awg0 -j ACCEPT)
+
+links=$(ip -o link show) || fail "не удалось проверить существующие интерфейсы"
+link=$(awk '$2 ~ /^awg0(@[^:]+)?:$/ {print; exit}' &lt;&lt;&lt; "$links")
+if [ -n "$link" ]; then
+  flags=${link#*&lt;}; flags=${flags%%&gt;*}
+  [[ ,$flags, == *,UP,* &amp;&amp; " $link " == *" mtu $MTU "* ]] ||
+    fail "существующий интерфейс выключен или имеет другой MTU"
+  ip -4 -o addr show dev awg0 | awk -v address="$SUBNET.1/24" '$4 == address {found=1} END {exit !found}' ||
+    fail "у существующего интерфейса нет ожидаемого IPv4-адреса"
+  port=$(awg show awg0 listen-port) &amp;&amp; [[ $port =~ ^[1-9][0-9]*$ ]] ||
+    fail "существующий интерфейс AmneziaWG не слушает UDP"
+  rule -C "${nat[@]}" &amp;&amp; rule -C "${forward_in[@]}" &amp;&amp; rule -C "${forward_out[@]}" ||
+    fail "существующий интерфейс не имеет всех правил NAT/FORWARD"
+  exit 0
+fi
+
+creating=1
+added_nat=0; added_in=0; added_out=0
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+amneziawg-go awg0 9&gt;&amp;- || fail "не удалось запустить amneziawg-go"
+for (( attempt=0; attempt&lt;10; attempt++ )); do
+  ip link show dev awg0 &gt;/dev/null 2&gt;&amp;1 &amp;&amp; break
+  sleep 0.3
+done
+ip link show dev awg0 &gt;/dev/null 2&gt;&amp;1 || fail "интерфейс не появился после запуска"
+awg setconf awg0 "$CONF" || fail "не удалось применить конфигурацию"
+ip addr add "$SUBNET.1/24" dev awg0 || fail "не удалось назначить IPv4-адрес"
+ip link set dev awg0 up mtu "$MTU" || fail "не удалось поднять интерфейс и применить MTU"
+ensure_rule added_nat -A "${nat[@]}"
+ensure_rule added_in -I "${forward_in[@]}"
+ensure_rule added_out -I "${forward_out[@]}"
 UP
+}
+write_awg_up &gt; /usr/local/bin/awg-up.sh
 chmod 755 /usr/local/bin/awg-up.sh
 
 cat &gt; /etc/systemd/system/awg-server.service &lt;&lt;'UNIT'
@@ -769,7 +830,7 @@ echo "Конфиг для роутера: $OUT/client.conf (перенесите
 echo "Не забудьте открыть UDP $P в файрволе хостера, если он есть."
 EOF
 chmod 755 /root/awg-server-setup.sh
-VPS_IP=<span class="v" data-v="VPS_IP">203.0.113.10</span> /root/awg-server-setup.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 112 строк">Показать целиком · 112 строк</button></figure>
+VPS_IP=<span class="v" data-v="VPS_IP">203.0.113.10</span> /root/awg-server-setup.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 173 строк">Показать целиком · 173 строк</button></figure>
 <figure class="cb out"><figcaption><span class="on on-out">вывод</span><span class="cbt">конец вывода</span></figcaption><pre><code>interface: awg0
   public key: …
   private key: (hidden)
@@ -1347,12 +1408,51 @@ probe(){
   return 1
 }
 
-declare -A FWR
+declare -A FWR PBR_WARNED
+pbr_rule_status(){  # 0 — правило найдено; 1 — отсутствует; 2 — конфликт с чужим правилом
+  local p from src selector mark action table tail ownmark ownmask mask
+  local pattern='^(0x[0-9a-fA-F]{1,8})(/(0x[0-9a-fA-F]{1,8}))?$'
+  [[ $PRIO =~ ^[0-9]{1,10}$ &amp;&amp; $MARK =~ $pattern ]] || return 2
+  ownmark=${BASH_REMATCH[1]}; ownmask=${BASH_REMATCH[3]:-0xffffffff}
+  while read -r p from src selector mark action table tail; do
+    [[ $from/$src/$selector/$action = from/all/fwmark/lookup &amp;&amp; $p =~ ^[0-9]{1,10}:$ ]] || continue
+    [[ $mark =~ $pattern ]] || continue
+    mark=${BASH_REMATCH[1]}; mask=${BASH_REMATCH[3]:-0xffffffff}
+    if [ "${table%%.*}" = "$TABLE" ]; then
+      if (( ownmark == mark &amp;&amp; ownmask == mask )) &amp;&amp; [[ -z $tail || $tail =~ ^proto[[:space:]][^[:space:]]+$ ]]; then
+        return 0
+      fi
+    elif (( 10#${p%:} &lt;= 10#$PRIO &amp;&amp; ((ownmark ^ mark) &amp; ownmask &amp; mask) == 0 )); then
+      return 2
+    fi
+  done &lt;&lt;&lt; "$1"
+  return 1
+}
+pbr_rule_ensure(){
+  local family=$1 rules status
+  if [ "$family" = -4 ]; then
+    rules=$(ip rule show 2&gt;/dev/null) || return 1
+  else
+    rules=$(ip -6 rule show 2&gt;/dev/null) || return 1
+  fi
+  pbr_rule_status "$rules"; status=$?
+  if [ "$status" = 2 ]; then
+    if [ -z "${PBR_WARNED[$family]:-}" ]; then
+      log "конфликт PBR IPv${family#-}: проверьте метку, приоритет $PRIO и таблицу $TABLE"
+      PBR_WARNED[$family]=1
+    fi
+    return 1
+  fi
+  unset 'PBR_WARNED[$family]'
+  [ "$status" = 0 ] &amp;&amp; return 0
+  ip "$family" rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2&gt;/dev/null ||
+    { [ "$family" = -4 ] &amp;&amp; ip -4 rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO"; }
+}
 prepare(){
 <span class="c">  # Каждая таблица читается один раз за проход (3 вызова iptables вместо ~25): меньше спора за блокировку xtables</span>
 <span class="c">  # с UniFi. Если снимок не получен — в этот проход ничего не меняем. Правило, которого нет в снимке,</span>
 <span class="c">  # перепроверяется точным «iptables -C» и добавляется, только если его действительно нет.</span>
-  local i t r rules now l sec="" ok=0
+  local i t r now l sec="" ok=0
   declare -A S
 <span class="c">  # Снимок цепочек — общий для сторожей основного и дополнительных маршрутов: если другой сторож прочитал их меньше</span>
 <span class="c">  # INTERVAL секунд назад, берём его снимок (файл в /run, читает сам bash) вместо трёх вызовов iptables. Устаревшая</span>
@@ -1382,15 +1482,13 @@ prepare(){
     done &lt;&lt;&lt; "${FWR[$i]}"
   done
 <span class="c">  # правило PBR (если UniFi его потерял) добавляем со своей меткой proto 99: так удаление отличит его от правила UniFi</span>
-  rules=$(ip rule show 2&gt;/dev/null)
-  [[ $rules == *"fwmark $MARK"* ]] || ip rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2&gt;/dev/null \
-    || ip rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO"
+  pbr_rule_ensure -4
   [ "$V6" = 1 ] &amp;&amp; prepare6
   return 0
 }
 prepare6(){  # IPv6 через туннель (#23): правило PBR IPv6 и NAT66/MSS/FORWARD для каждого туннеля
   local i t r S6
-  ip -6 rule show 2&gt;/dev/null | grep -q "fwmark $MARK" || ip -6 rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2&gt;/dev/null
+  pbr_rule_ensure -6
   for t in nat mangle filter; do
     if [ "$t" = nat ]; then S6=$(ip6tables -t nat -S POSTROUTING 2&gt;/dev/null) || continue
     else S6=$(ip6tables -t "$t" -S FORWARD 2&gt;/dev/null) || continue; fi
@@ -1925,7 +2023,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 845 строк">Показать целиком · 845 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 882 строк">Показать целиком · 882 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR
@@ -1997,6 +2095,8 @@ ALL="awg-failover awg-notify awg-motd awg-subnets awg-self awg-guard awg-bot awg
 <span class="c"># что включено у пользователя: список ведёт установщик (/data/awg/.units); если его нет — всё, чьи файлы есть</span>
 if [ -s "$D/.units" ]; then UNITS=$(cat "$D/.units"); else UNITS=""; for u in $ALL; do [ -f "$D/$u.service" ] &amp;&amp; UNITS="$UNITS $u"; done; fi
 need=0
+pending=$D/.restore-pending
+[ ! -e "$pending" ] || need=1
 for u in $UNITS; do [ -f "$SYSD/$u.service" ] || need=1; done
 grep -q AWGS_SHOWN $BASHRC 2&gt;/dev/null || { [ -f "$D/.panel" ] &amp;&amp; need=1; }
 bk_auto(){ grep -qE '^BK_AUTO="?(daily|weekly)' "$D/backup.env" 2&gt;/dev/null; }
@@ -2023,13 +2123,14 @@ if [ "$1" = --if-needed ] || [ "$1" = --fw-check ]; then
   elif [ -z "$fw_old" ]; then fw_first=1
   elif [ "$fw_cur" != "$fw_old" ]; then fw_changed="$fw_old → $fw_cur"; need=1; fi
 fi
-if { [ "$1" = --fw-check ] &amp;&amp; [ -z "$fw_changed" ]; } ||
+if { [ "$1" = --fw-check ] &amp;&amp; [ -z "$fw_changed" ] &amp;&amp; [ ! -e "$pending" ]; } ||
    { [ "$1" = --if-needed ] &amp;&amp; [ "$need" = 0 ]; }; then
   [ -z "$fw_first" ] || fw_record || exit 1
   exit 0
 fi
 [ -n "$fw_changed" ] &amp;&amp; echo "сменилась прошивка: $fw_changed — восстанавливаю"
 
+( umask 077; : &gt; "$pending" ) || exit 1
 for u in $UNITS; do
   cp "$D/$u.service" "$SYSD/" || exit 1
 done
@@ -2096,9 +2197,10 @@ $fw_changed
 elif [ -n "$fw_first" ]; then
   fw_record || exit 1
 fi
+rm -f -- "$pending" || exit 1
 echo "готово; проверьте: awgctl selftest"
 EOF
-chmod 755 /data/awg/awg-restore.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 123 строк">Показать целиком · 123 строк</button></figure>
+chmod 755 /data/awg/awg-restore.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 127 строк">Показать целиком · 127 строк</button></figure>
     <p>Запускать сейчас не нужно. Как пользоваться после обновления, описано в <a href="#p11">части 11</a>.</p>
   </div></div>
 
@@ -2186,109 +2288,178 @@ iptables(){ command iptables -w 10 "$@"; }
 DD=${DD:-/data/awg}
 P_LOCAL=${SUBNET_PRIO_LOCAL:-6100}
 P_PBR=${SUBNET_PRIO_PBR:-6101}
+<span class="c"># Протоколы awg-subnets. Ядро считает fwmark 0/0 при удалении шаблоном, поэтому</span>
+<span class="c"># правило без марки и правило с маркой используют разные протоколы.</span>
+OWN_PROTO=98
+OWN_POLICY_PROTO=97
 load(){
   EXTRA_SUBNETS=""; EXTRA_SUBNETS_MODE=all; TABLE=""; MARK=""
   [ -r "$DD/awg.env" ] &amp;&amp; . "$DD/awg.env"
-  PBR_MATCH=()
+  PBR_MATCH=(); MATCH_MARK=""
   [ "$EXTRA_SUBNETS_MODE" != policy ] || PBR_MATCH=(fwmark "$MARK")
+  [ "$EXTRA_SUBNETS_MODE" != policy ] || MATCH_MARK=${MARK%/0xffffffff}
 }
-sub_iface(){ ip -4 route show table all to "$1" 2&gt;/dev/null | awk '{for(i=1;i&lt;=NF;i++) if($i=="dev"){print $(i+1); exit}}'; }
+sub_iface(){  # собственный обратный маршрут не подтверждает наличие исходной VPN-подсети
+  ip -4 -N route show table all to "$1" 2&gt;/dev/null | awk -v own="$OWN_PROTO" -v src="$1" '
+    $2 == "dev" &amp;&amp; ($1 == src || $1 "/32" == src) {
+      proto = ""; for (i=4; i&lt;NF; i++) if ($i=="proto") {proto=$(i+1); break}
+      if (proto == 2) {print $3; exit}
+      if (proto != own &amp;&amp; dev == "") dev=$3
+    }
+    END {if (proto != 2 &amp;&amp; dev != "") print dev}'
+}
 probe_host(){ local a b c d; IFS=. read -r a b c d &lt;&lt;&lt; "${1%/*}"; d=$((d+2)); [ "$d" -gt 254 ] &amp;&amp; d=$((d-3)); echo "$a.$b.$c.$d"; }
-<span class="c"># Входной снимок ip rule. Для удаления используем точные селекторы, чтобы не снять новое правило при смене режима.</span>
+<span class="c"># ip -N выводит числовые идентификаторы таблиц и протоколов, даже если UniFi меняет их имена.</span>
 parse_rule(){
   local from field value
   read -r rule_prio from rule_src field value rule_tail &lt;&lt;&lt; "$1"
-  [ "$from" = from ] || return 1
+  [ "$from" = from ] &amp;&amp; [[ $rule_src =~ ^[0-9.]+(/[0-9]+)?$ ]] || return 1
+  [[ $rule_src == */* ]] || rule_src+=/32
   rule_mark=""
   if [ "$field" = fwmark ]; then
-    rule_mark=$value
+    rule_mark=${value%/0xffffffff}
     read -r field value rule_tail &lt;&lt;&lt; "$rule_tail"
   fi
   [ "$field" = lookup ] || return 1
-  rule_table=${value%%.*}
+  rule_table=$value
+  rule_proto=""
+  if [[ " $rule_tail " =~ [[:space:]]proto[[:space:]]([0-9]+)[[:space:]] ]]; then
+    rule_proto=${BASH_REMATCH[1]}
+    rule_tail=${rule_tail%" proto $rule_proto"}
+    [ "$rule_tail" != "proto $rule_proto" ] || rule_tail=""
+  fi
   case "$rule_prio" in
-    "$P_LOCAL:") [ "$rule_table" = main ] &amp;&amp; [ -z "$rule_mark" ] &amp;&amp; [ "$rule_tail" = "suppress_prefixlength 0" ];;
+    "$P_LOCAL:") [ "$rule_table" = 254 ] &amp;&amp; [ -z "$rule_mark" ] &amp;&amp; [ "$rule_tail" = "suppress_prefixlength 0" ];;
     "$P_PBR:") [[ $rule_table =~ ^[0-9]+$ ]] &amp;&amp; [ -z "$rule_tail" ];;
     *) return 1;;
   esac
 }
 rule_in(){  # снимок, приоритет, подсеть, таблица
-  local l rule_prio rule_src rule_mark rule_table rule_tail
+  local l rule_prio rule_src rule_mark rule_table rule_tail rule_proto
   while IFS= read -r l; do
     parse_rule "$l" || continue
     [ "$rule_prio" = "$2:" ] &amp;&amp; [ "$rule_src" = "$3" ] &amp;&amp; [ "$rule_table" = "$4" ] || continue
-    [ "$4" = main ] || [ "$rule_mark" = "${PBR_MATCH[1]:-}" ] || continue
+    [ "$4" = 254 ] || [ "$rule_mark" = "$MATCH_MARK" ] || continue
     return 0
   done &lt;&lt;&lt; "$1"
   return 1
 }
+rule_owned(){
+  if [ -n "$rule_mark" ]; then [ "$rule_proto" = "$OWN_POLICY_PROTO" ]
+  else [ "$rule_proto" = "$OWN_PROTO" ]; fi
+}
+legacy_conflict(){
+  local l rule_prio rule_src rule_mark rule_table rule_tail rule_proto
+  while IFS= read -r l; do
+    parse_rule "$l" || continue
+    [ "$rule_prio" = "$P_PBR:" ] &amp;&amp; [ "$rule_src" = "$2" ] || continue
+    rule_owned &amp;&amp; continue
+    if [ "$rule_table" != "$TABLE" ] || [ "$rule_mark" != "$MATCH_MARK" ]; then return 0; fi
+  done &lt;&lt;&lt; "$1"
+  return 1
+}
 cleanup_from(){
-  local l rule_prio rule_src rule_mark rule_table rule_tail key configured
+  local l rule_prio rule_src rule_mark rule_table rule_tail rule_proto key
   local -a selector
   local -A kept=()
   while IFS= read -r l; do
     parse_rule "$l" || continue
-    configured=no
-    [[ " $EXTRA_SUBNETS " == *" $rule_src "* ]] &amp;&amp; configured=yes
+    rule_owned || continue
     key="$rule_prio $rule_src"
-    if [ "$configured" = yes ] &amp;&amp; [ -z "${kept[$key]:-}" ] &amp;&amp;
-       { [ "$rule_prio" = "$P_LOCAL:" ] || { [ "$rule_table" = "$TABLE" ] &amp;&amp; [ "$rule_mark" = "${PBR_MATCH[1]:-}" ]; }; }; then
+    if [[ " $EXTRA_SUBNETS " == *" $rule_src "* ]] &amp;&amp; [ -z "${kept[$key]:-}" ] &amp;&amp;
+       { [ "$rule_prio" = "$P_LOCAL:" ] || { [ "$rule_table" = "$TABLE" ] &amp;&amp; [ "$rule_mark" = "$MATCH_MARK" ]; }; }; then
       kept[$key]=1
       continue
     fi
     selector=()
     [ -z "$rule_mark" ] || selector=(fwmark "$rule_mark")
     [ "$rule_prio" != "$P_LOCAL:" ] || selector=(suppress_prefixlength 0)
-    if [ "$rule_prio" = "$P_PBR:" ] &amp;&amp; [ -z "$rule_mark" ]; then selector=(fwmark 0/0); fi
-    ip -4 rule del from "$rule_src" "${selector[@]}" lookup "$rule_table" priority "${rule_prio%:}" 2&gt;/dev/null
-    if [ "$rule_prio" = "$P_PBR:" ] &amp;&amp; [ "$configured" = no ]; then
-      ip -4 route del "$rule_src" table "$rule_table" 2&gt;/dev/null
-    fi
+    ip -4 rule del from "$rule_src" "${selector[@]}" lookup "$rule_table" priority "${rule_prio%:}" proto "$rule_proto" 2&gt;/dev/null || return 1
   done &lt;&lt;&lt; "$1"
+  return 0
+}
+cleanup_routes(){
+  local routes s dev table l rule_prio rule_src rule_mark rule_table rule_tail rule_proto
+  local -A legacy=()
+  while IFS= read -r l; do
+    parse_rule "$l" || continue
+    [ "$rule_prio" != "$P_PBR:" ] || rule_owned || legacy["$rule_src:$rule_table"]=1
+  done &lt;&lt;&lt; "$1"
+  routes=$(ip -4 -N route show table all proto "$OWN_PROTO") || return 1
+  while read -r s dev table; do
+    [ -n "$s" ] || continue
+    [[ $s == */* ]] || s+=/32
+    [[ " $EXTRA_SUBNETS " == *" $s "* &amp;&amp; "$table" = "$TABLE" ]] &amp;&amp; continue
+    [ -z "${legacy[$s:$table]:-}" ] || continue
+    ip -4 route del "$s" dev "$dev" proto "$OWN_PROTO" table "$table" 2&gt;/dev/null || return 1
+  done &lt; &lt;(awk '$1 ~ /^[0-9.]+(\/[0-9]+)?$/ &amp;&amp; $2 == "dev" {
+    for (i=4; i&lt;NF; i++) if ($i=="table" &amp;&amp; $(i+1) ~ /^[0-9]+$/ &amp;&amp; $(i+1) != 253 &amp;&amp; $(i+1) != 254 &amp;&amp; $(i+1) != 255) {
+      print $1, $3, $(i+1); break
+    }
+  }' &lt;&lt;&lt; "$routes")
+  return 0
 }
 apply_body(){
   load
   [ -n "$TABLE" ] &amp;&amp; [ "$TABLE" != 0 ] || return 0
-  [ "$EXTRA_SUBNETS_MODE" != policy ] || [ -n "$MARK" ] || return 1
-  local R RT s i o mask
-  R=$(ip -4 rule show 2&gt;/dev/null) || return 0
+  local R RT s i mask dst field dev proto=$OWN_PROTO
+  if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
+    [ -n "$MARK" ] &amp;&amp; [[ ! $MARK =~ ^(0x0+|0+)(/.*)?$ ]] || return 1
+    proto=$OWN_POLICY_PROTO
+  fi
+  R=$(ip -4 -N rule show 2&gt;/dev/null) || return 1
+  for s in $EXTRA_SUBNETS; do
+<span class="c">    # Старое немаркированное правило может быть чужим. Не меняем политику, пока оно конфликтует.</span>
+    legacy_conflict "$R" "$s" &amp;&amp; return 1
+  done
   [ -z "$EXTRA_SUBNETS" ] || RT=$(ip -4 route show table "$TABLE" 2&gt;/dev/null)
   for s in $EXTRA_SUBNETS; do
-    rule_in "$R" "$P_LOCAL" "$s" main || ip -4 rule add from "$s" lookup main suppress_prefixlength 0 priority "$P_LOCAL" 2&gt;/dev/null || return 1
+    rule_in "$R" "$P_LOCAL" "$s" 254 || ip -4 rule add from "$s" lookup main suppress_prefixlength 0 priority "$P_LOCAL" proto "$OWN_PROTO" 2&gt;/dev/null || return 1
+    i=$(sub_iface "$s")
+    if [ -n "$i" ]; then
+<span class="c">      # Чужой совпадающий маршрут можно использовать. При другом назначении add вернёт ошибку, не перезаписывая его.</span>
+      while read -r dst field dev _; do
+        [[ $dst == */* || -z "$dst" ]] || dst+=/32
+        [ "$dst" = "$s" ] &amp;&amp; [ "$field" = dev ] &amp;&amp; [ "$dev" = "$i" ] &amp;&amp; break
+      done &lt;&lt;&lt; "$RT"
+      if [ "$dst" != "$s" ] || [ "$field" != dev ] || [ "$dev" != "$i" ]; then
+        ip -4 route add "$s" dev "$i" proto "$OWN_PROTO" table "$TABLE" 2&gt;/dev/null || return 1
+      fi
+    fi
     if ! rule_in "$R" "$P_PBR" "$s" "$TABLE"; then
       if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
         mask=${MARK#*/}; [ "$mask" != "$MARK" ] || mask=0xffffffff
         iptables -t mangle -C PREROUTING -j AWG_DIRECT_POST 2&gt;/dev/null || return 1
         iptables -t mangle -C AWG_DIRECT_POST -s "$s" -m mark --mark "0x0/$mask" -j MARK --set-xmark "$MARK" 2&gt;/dev/null || return 1
       fi
-      ip -4 rule add from "$s" "${PBR_MATCH[@]}" lookup "$TABLE" priority "$P_PBR" 2&gt;/dev/null || return 1
+      ip -4 rule add from "$s" "${PBR_MATCH[@]}" lookup "$TABLE" priority "$P_PBR" proto "$proto" 2&gt;/dev/null || return 1
     fi
-    o=$(ip -4 route show table all to "$s" 2&gt;/dev/null); i=""
-    [[ $o =~ (^|[[:space:]])dev[[:space:]]+([^[:space:]]+) ]] &amp;&amp; i=${BASH_REMATCH[2]}
-    [ -n "$i" ] &amp;&amp; [[ $'\n'$RT == *$'\n'"$s dev $i "* ]] &amp;&amp; continue
-    [ -n "$i" ] &amp;&amp; ip -4 route replace "$s" dev "$i" table "$TABLE" 2&gt;/dev/null
   done
 <span class="c">  # Старый селектор удаляем только после установки нового, используя исходный снимок.</span>
-  cleanup_from "$R"
-  return 0
+  cleanup_from "$R" &amp;&amp; cleanup_routes "$R"
 }
-apply(){  # один проход за раз (служба и ручной запуск не мешают друг другу)
-  if command -v flock &gt;/dev/null; then ( flock -w 30 9 || exit 0; apply_body ) 9&gt;"${AWG_RUN:-/run}/awg-subnets.lock"; else apply_body; fi
-  return 0
+remove_body(){
+  local R
+  load
+  EXTRA_SUBNETS=""
+  R=$(ip -4 -N rule show) || return 1
+  cleanup_from "$R" &amp;&amp; cleanup_routes "$R"
+}
+locked(){  # сверка и явное удаление не меняют правила одновременно
+  ( flock -w 30 9 &amp;&amp; "$1" ) 9&gt;"${AWG_RUN:-/run}/awg-subnets.lock"
 }
 check(){
   load
-  local s i h out dev rc=0 n R
+  local s i h out dev rc=0 R
   local -a probe_mark=()
   [ "$EXTRA_SUBNETS_MODE" != policy ] || probe_mark=(mark "${MARK%%/*}")
-  R=$(ip -4 rule show)
+  R=$(ip -4 -N rule show) || return 1
   [ -n "$EXTRA_SUBNETS" ] || { echo "INFO   подсети не заданы"; return 0; }
   for s in $EXTRA_SUBNETS; do
-    n=$(ip -4 rule show | grep -c -E "^$P_LOCAL:[[:space:]]+from $s lookup main")
-    if [ "$n" -ge 1 ]; then echo "OK     $s: локальные адреса остаются локальными (правило $P_LOCAL)"
+    if rule_in "$R" "$P_LOCAL" "$s" 254; then echo "OK     $s: локальные адреса остаются локальными (правило $P_LOCAL)"
     else echo "FAIL   $s: нет правила $P_LOCAL (служба awg-subnets запущена?)"; rc=1; fi
-    [ "$n" -gt 1 ] &amp;&amp; echo "WARN   $s: правил $P_LOCAL — $n (служба уберёт лишние)"
-    if rule_in "$R" "$P_PBR" "$s" "$TABLE"; then echo "OK     $s: таблица PBR $TABLE (правило $P_PBR, режим $EXTRA_SUBNETS_MODE)"
+    if legacy_conflict "$R" "$s"; then echo "FAIL   $s: правило $P_PBR без метки владельца конфликтует с настройками. Проверьте владельца через ip -4 rule show"; rc=1
+    elif rule_in "$R" "$P_PBR" "$s" "$TABLE"; then echo "OK     $s: таблица PBR $TABLE (правило $P_PBR, режим $EXTRA_SUBNETS_MODE)"
     else echo "FAIL   $s: нет правила $P_PBR в таблицу $TABLE"; rc=1; fi
     i=$(sub_iface "$s")
     [ -n "$i" ] || echo "WARN   $s: сейчас нет интерфейса с этой подсетью (VPN-сервер выключен?)"
@@ -2307,15 +2478,15 @@ check(){
 }
 case "${1:-run}" in
   run)    STOP=""; trap 'STOP=1' TERM INT       # сигнал — флажок (см. failover.sh)
-          while [ -z "$STOP" ]; do apply; [ -z "$STOP" ] &amp;&amp; { sleep 5 &amp; wait $!; }; done; exit 0;;
-  apply)  apply;;
-  remove) load; EXTRA_SUBNETS=""; cleanup_from "$(ip -4 rule show)";;
+          while [ -z "$STOP" ]; do locked apply_body; [ -z "$STOP" ] &amp;&amp; { sleep 5 &amp; wait $!; }; done; exit 0;;
+  apply)  locked apply_body;;
+  remove) locked remove_body;;
   check)  check;;
   status) load; ip -4 rule show | grep -E "^($P_LOCAL|$P_PBR):"; echo "-- таблица $TABLE:"; ip -4 route show table "$TABLE";;
   *)      echo "использование: $0 [run|apply|remove|check|status]"; exit 1;;
 esac
 EOF
-chmod 755 /data/awg/subnets.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 147 строк">Показать целиком · 147 строк</button></figure>
+chmod 755 /data/awg/subnets.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 216 строк">Показать целиком · 216 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-subnets.service &lt;&lt;'EOF'
 [Unit]
 Description=AWG: route VPN-server subnets (WireGuard Server, Teleport) through the tunnel
