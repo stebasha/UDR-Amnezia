@@ -113,9 +113,18 @@ ck "IPv6 помечается для VPN, при отсутствии маршр
 printf 'CLIENT_ROUTES=""\n' >> "$DD/awg.env"
 $G apply
 ck "отмена ручной политики удаляет правила устройств" '! iptables -t mangle -S AWG_DIRECT_POST | grep -q mac-source && ! ip6tables -t mangle -S PREROUTING | grep -q AWG_DIRECT_POST'
-printf 'EXTRA_SUBNETS_MODE=policy\n' >> "$DD/awg.env"
+printf 'EXTRA_SUBNETS_MODE=policy\nLISTS_MODE=geoip\nDIRECT_DOMAINS="gosuslugi.ru"\n' >> "$DD/awg.env"
+printf '#!/bin/sh\nexit 0\n' > "$DD/lists.sh"
+chmod 755 "$DD/lists.sh"
+ipset create AWG_GEO hash:net
+ipset add AWG_GEO 203.0.113.0/24
+ipset create AWG_LIST hash:net
+ipset add AWG_LIST 198.51.100.0/24
 $G apply
 ck "VPN-сеть: метка перед GeoIP и исключениями" 'iptables -t mangle -S AWG_DIRECT_POST | awk "index(\$0, \"-s 192.168.3.0/24 -m mark --mark 0x0/0x7e0000 -j MARK --set-xmark 0x6a0000/0x7e0000\"){seen=NR} /--match-set AWG_GEO dst/{geo=NR} /--match-set AWG_DIRECT dst/{direct=NR} END{exit !(seen && direct>seen && geo>seen)}"'
+printf 'LISTS_MODE=blocked\n' >> "$DD/awg.env"
+$G apply
+ck "VPN-сеть: метка перед проверкой списка" 'iptables -t mangle -S AWG_DIRECT_POST | awk "/-s 192.168.3.0.*--set-xmark 0x6a0000/{seen=NR} /--match-set AWG_LIST dst/{list=NR} END{exit !(seen && list>seen)}"'
 printf 'EXTRA_SUBNETS_MODE=all\n' >> "$DD/awg.env"
 $G apply
 ck "VPN-сеть: режим всего трафика убирает дополнительную маркировку" '! iptables -t mangle -S AWG_DIRECT_POST | grep -q -- "-s 192.168.3.0/24"'

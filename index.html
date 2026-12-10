@@ -2143,12 +2143,19 @@ apply_body(){
   load
   [ -n "$TABLE" ] &amp;&amp; [ "$TABLE" != 0 ] || return 0
   [ "$EXTRA_SUBNETS_MODE" != policy ] || [ -n "$MARK" ] || return 1
-  local R RT s i o
+  local R RT s i o mask
   R=$(ip -4 rule show 2&gt;/dev/null) || return 0
   [ -z "$EXTRA_SUBNETS" ] || RT=$(ip -4 route show table "$TABLE" 2&gt;/dev/null)
   for s in $EXTRA_SUBNETS; do
     rule_in "$R" "$P_LOCAL" "$s" main || ip -4 rule add from "$s" lookup main suppress_prefixlength 0 priority "$P_LOCAL" 2&gt;/dev/null || return 1
-    rule_in "$R" "$P_PBR" "$s" "$TABLE" || ip -4 rule add from "$s" "${PBR_MATCH[@]}" lookup "$TABLE" priority "$P_PBR" 2&gt;/dev/null || return 1
+    if ! rule_in "$R" "$P_PBR" "$s" "$TABLE"; then
+      if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
+        mask=${MARK#*/}; [ "$mask" != "$MARK" ] || mask=0xffffffff
+        iptables -t mangle -C PREROUTING -j AWG_DIRECT_POST 2&gt;/dev/null || return 1
+        iptables -t mangle -C AWG_DIRECT_POST -s "$s" -m mark --mark "0x0/$mask" -j MARK --set-xmark "$MARK" 2&gt;/dev/null || return 1
+      fi
+      ip -4 rule add from "$s" "${PBR_MATCH[@]}" lookup "$TABLE" priority "$P_PBR" 2&gt;/dev/null || return 1
+    fi
     o=$(ip -4 route show table all to "$s" 2&gt;/dev/null); i=""
     [[ $o =~ (^|[[:space:]])dev[[:space:]]+([^[:space:]]+) ]] &amp;&amp; i=${BASH_REMATCH[2]}
     [ -n "$i" ] &amp;&amp; [[ $'\n'$RT == *$'\n'"$s dev $i "* ]] &amp;&amp; continue
@@ -2201,7 +2208,7 @@ case "${1:-run}" in
   *)      echo "использование: $0 [run|apply|remove|check|status]"; exit 1;;
 esac
 EOF
-chmod 755 /data/awg/subnets.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 140 строк">Показать целиком · 140 строк</button></figure>
+chmod 755 /data/awg/subnets.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 147 строк">Показать целиком · 147 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-subnets.service &lt;&lt;'EOF'
 [Unit]
 Description=AWG: route VPN-server subnets (WireGuard Server, Teleport) through the tunnel

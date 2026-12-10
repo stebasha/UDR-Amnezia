@@ -78,12 +78,19 @@ apply_body(){
   load
   [ -n "$TABLE" ] && [ "$TABLE" != 0 ] || return 0
   [ "$EXTRA_SUBNETS_MODE" != policy ] || [ -n "$MARK" ] || return 1
-  local R RT s i o
+  local R RT s i o mask
   R=$(ip -4 rule show 2>/dev/null) || return 0
   [ -z "$EXTRA_SUBNETS" ] || RT=$(ip -4 route show table "$TABLE" 2>/dev/null)
   for s in $EXTRA_SUBNETS; do
     rule_in "$R" "$P_LOCAL" "$s" main || ip -4 rule add from "$s" lookup main suppress_prefixlength 0 priority "$P_LOCAL" 2>/dev/null || return 1
-    rule_in "$R" "$P_PBR" "$s" "$TABLE" || ip -4 rule add from "$s" "${PBR_MATCH[@]}" lookup "$TABLE" priority "$P_PBR" 2>/dev/null || return 1
+    if ! rule_in "$R" "$P_PBR" "$s" "$TABLE"; then
+      if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
+        mask=${MARK#*/}; [ "$mask" != "$MARK" ] || mask=0xffffffff
+        iptables -t mangle -C PREROUTING -j AWG_DIRECT_POST 2>/dev/null || return 1
+        iptables -t mangle -C AWG_DIRECT_POST -s "$s" -m mark --mark "0x0/$mask" -j MARK --set-xmark "$MARK" 2>/dev/null || return 1
+      fi
+      ip -4 rule add from "$s" "${PBR_MATCH[@]}" lookup "$TABLE" priority "$P_PBR" 2>/dev/null || return 1
+    fi
     o=$(ip -4 route show table all to "$s" 2>/dev/null); i=""
     [[ $o =~ (^|[[:space:]])dev[[:space:]]+([^[:space:]]+) ]] && i=${BASH_REMATCH[2]}
     [ -n "$i" ] && [[ $'\n'$RT == *$'\n'"$s dev $i "* ]] && continue

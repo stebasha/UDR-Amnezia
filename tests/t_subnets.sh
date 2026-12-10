@@ -42,7 +42,7 @@ case "$1 $2" in
 esac
 exit 0
 S
-printf '#!/bin/bash\nexit 0\n' > "$T/bin/iptables"
+printf '#!/bin/bash\n[ ! -e "$STUB/guard_pending" ]\n' > "$T/bin/iptables"
 chmod 755 "$T"/bin/*; export PATH="$T/bin:$PATH"
 printf 'TABLE=178\nEXTRA_SUBNETS="192.168.3.0/24"\n' > "$DD/awg.env"
 echo "192.168.3.0/24 wgsrv1" > "$STUB/vpn"
@@ -64,6 +64,9 @@ ck "правило подсети не из списка убрано" '[ "$(nr 
 sed -i 's/^TABLE=178/TABLE=179/' "$DD/awg.env"; $G apply
 ck "сменилась таблица PBR: правило 6101 ведёт в новую, старое убрано" '[ "$(nr 6101 192.168.3.0/24 179)" = 1 ] && [ "$(nr 6101 192.168.3.0/24 178)" = 0 ]'
 printf 'EXTRA_SUBNETS_MODE=policy\nMARK=0x6a0000/0x7e0000\n' >> "$DD/awg.env"
+touch "$STUB/guard_pending"; $G apply
+ck "до готовности маркировки прежнее правило остаётся" '[ "$(nr 6101 192.168.3.0/24 179)" = 1 ] && ! grep -q fwmark "$STUB/rules"'
+rm -f "$STUB/guard_pending"
 touch "$STUB/reject_mark"; $G apply
 ck "при ошибке ядра прежнее правило остаётся" '[ "$(nr 6101 192.168.3.0/24 179)" = 1 ] && ! grep -q fwmark "$STUB/rules"'
 rm -f "$STUB/reject_mark"
