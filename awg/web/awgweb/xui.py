@@ -586,6 +586,74 @@ def api_xui_remove(h, d):
 
 # ======================================================================= подбор обфускации на сервере 3x-ui (#37)
 XUI_OBFS_KEYS = ("Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4")
+XUI_RECOVERY_F = os.path.join(DD, "xui-recovery.json")
+
+
+def xui_recovery_rollback():
+    pending = json.loads(read_file(XUI_RECOVERY_F))
+    name = pending["name"]
+    cp = conf_path(name)
+    if read_file(cp) == pending["new_text"]:
+        with tunnel_lock(name):
+            write_secure(cp, pending["old_text"])
+            up_tunnel(name, locked=True)
+    rec = xui_map().get(name) or {}
+    if (rec.get("panel"), rec.get("inbound")) != tuple(pending["binding"]):
+        raise ValueError("привязка 3x-ui изменилась во время восстановления")
+    _, p, ib, st, _, _ = xui_tunable(name)
+    server = st.get("server") or {}
+    actual = {k: str(server.get(k)) for k in pending["old"]}
+    if actual == {k: str(v) for k, v in pending["new"].items()}:
+        _xui_push(p, ib, st, dict(server, **pending["old"]))
+    elif actual != {k: str(v) for k, v in pending["old"].items()}:
+        raise ValueError("параметры в 3x-ui изменены вручную")
+    os.remove(XUI_RECOVERY_F)
+
+
+def xui_obfs_recover(name, params):
+    if os.path.exists(XUI_RECOVERY_F) or name in active_tunnels():
+        raise ValueError("идёт откат 3x-ui или туннель уже используется")
+    rec, p, ib, st, _, _ = xui_tunable(name)
+    server = st.get("server") or {}
+    cp = conf_path(name)
+    old_text = read_file(cp)
+    fields = {}
+    for pair in params.split():
+        k, _, v = pair.partition("=")
+        if k not in XUI_OBFS_KEYS or not _obfs_val_ok(k, v):
+            raise ValueError("неожиданный параметр обфускации")
+        fields[k] = v
+    if set(fields) != set(XUI_OBFS_KEYS):
+        raise ValueError("неполный набор параметров обфускации")
+    new = {k.lower(): int(v) if v.isdigit() else v for k, v in fields.items()}
+    new_text = conf_apply_fields(old_text, {"Interface": fields})
+    errors = conf_validate(new_text)
+    if errors:
+        raise ValueError("; ".join(errors))
+    if p.get("via_vpn") and not os.environ.get("AWG_RECOVERY_IFACE"):
+        raise ValueError("для 3x-ui через VPN нужен отдельный активный канал")
+    write_secure(XUI_RECOVERY_F, json.dumps({"name": name, "binding": [rec.get("panel"), rec.get("inbound")],
+                                            "old_text": old_text, "new_text": new_text,
+                                            "old": {k: server.get(k) for k in new}, "new": new}))
+    try:
+        _xui_push(p, ib, st, dict(server, **new))
+        with tunnel_lock(name):
+            if read_file(cp) != old_text:
+                raise ValueError("конфиг роутера изменился во время восстановления")
+            t0 = now()
+            write_secure(cp, new_text)
+            rc, _ = up_tunnel(name, locked=True)
+        if rc == 0:
+            rc, _ = run([os.path.join(DD, "obfs-tune.sh"), "verify", name, str(t0)], timeout=150)
+            if rc == 0:
+                rev_save(name, old_text, "до: восстановление 3x-ui")
+                rev_save(name, new_text, "восстановление 3x-ui")
+                os.remove(XUI_RECOVERY_F)
+                return True, "3x-ui и роутер: связь подтверждена в двух сериях"
+    finally:
+        if os.path.exists(XUI_RECOVERY_F):
+            xui_recovery_rollback()
+    return False, "3x-ui и роутер: проба не прошла, исходные параметры возвращены"
 
 
 def xui_tunable(name):
@@ -637,6 +705,8 @@ def _xui_router_text(name, ib, p, cl, f, server):
 def xui_obfs_set(name, params, trial=False, wait=None):
     """Поставить Jc…H4 согласованно: на сервере 3x-ui и на роутере; без handshake — вернуть обе стороны. → (ok, сообщение).
     trial — проба при подборе: без записи в историю конфигов."""
+    if os.path.exists(XUI_RECOVERY_F):
+        raise ValueError("ожидается подтверждение отката обфускации 3x-ui")
     kv = {}
     for x in str(params).split():
         k, _, v = x.partition("=")

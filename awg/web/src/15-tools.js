@@ -59,13 +59,12 @@
     const details = el('input', { type: 'checkbox' });
     const target = el('select', { class: 'input hidden', 'aria-label': T('Устройство') },
       el('option', { value: '' }, T('Основной PBR')));
-    const refreshClients = () => api('/api/client-routes').then(({ devices }) => {
+    api('/api/client-routes').then(({ devices }) => {
       const fixed = devices.filter((d) => d.mode), selected = target.value;
       replace(target, el('option', { value: '' }, T('Основной PBR')),
         fixed.map((d) => el('option', { value: d.mac, selected: d.mac === selected }, [d.name, d.ip].filter(Boolean).join(' · ') || d.mac)));
       target.classList.toggle('hidden', !fixed.length);
     }).catch(() => {});
-    refreshClients();
     const form = el('form', null,
       el('div', { class: 'input-group' }, dom, el('button', { type: 'submit', class: 'btn primary' }, icon('search', 'sm'), T('Проверить'))),
       target,
@@ -75,7 +74,7 @@
       const domain = dom.value.trim();
       if (domain) runTool({ tool: 'domain-check', domain, client: target.value, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
     });
-    return { node: card(T('Проверка домена'), form, { icon: 'globe' }), refreshClients };
+    return { node: card(T('Проверка домена'), form, { icon: 'globe' }) };
   }
 
   PAGES.tools = function (main) {

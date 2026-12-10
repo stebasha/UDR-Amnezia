@@ -243,24 +243,52 @@
   const ok = (m) => toast(m, 'ok');
   const err = (e) => toast(e && e.message ? e.message : String(e), 'err');
 
+  let modalId = 0;
   function modal(title, body, buttons, opts) {
     opts = opts || {};
+    const opener = document.activeElement;
+    const previous = Array.from(document.querySelectorAll('.modal-bg')).pop();
+    const app = $('#app');
+    const label = 'dialog-title-' + (++modalId);
     const bg = el('div', { class: 'modal-bg' });
-    const close = () => { bg.remove(); document.removeEventListener('keydown', esc); if (opts.onclose) opts.onclose(); };
-    // Esc закрывает только верхнее окно (раньше закрывались все открытые разом — например, редактор вместе со сравнением)
-    const esc = (e) => { if (e.key === 'Escape' && Array.from(document.querySelectorAll('.modal-bg')).pop() === bg) close(); };
+    const close = () => {
+      if (!bg.isConnected) return;
+      bg.remove();
+      document.removeEventListener('keydown', keys);
+      const top = Array.from(document.querySelectorAll('.modal-bg')).pop();
+      if (top) top.inert = false;
+      app.inert = Boolean(top);
+      if (opener && opener.isConnected && (!top || top.contains(opener))) opener.focus({ preventScroll: true });
+      if (opts.onclose) opts.onclose();
+    };
+    const keys = (e) => {
+      if (Array.from(document.querySelectorAll('.modal-bg')).pop() !== bg) return;
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const items = Array.from(m.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]'))
+        .filter((node) => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length);
+      const first = items[0], last = items[items.length - 1];
+      if (!first || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last || m : first || m).focus();
+      }
+    };
     const ft = el('div', { class: 'ft' });
-    const m = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true' },
-      el('div', { class: 'hd' }, el('h2', null, title), el('button', { class: 'btn ghost icon', 'aria-label': T('Закрыть'), onclick: close }, icon('x'))),
+    const m = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': label, tabindex: -1 },
+      el('div', { class: 'hd' }, el('h2', { id: label }, title), el('button', { class: 'btn ghost icon', 'aria-label': T('Закрыть'), onclick: close }, icon('x'))),
       el('div', { class: 'bd' }, body), ft);
     for (const b of buttons || []) ft.appendChild(b);
     if (!(buttons || []).length) ft.remove();
     bg.appendChild(m);
+    bg.addEventListener('dismiss-dialog', close);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg && !opts.sticky) close(); });
-    document.addEventListener('keydown', esc);
+    document.addEventListener('keydown', keys);
     document.body.appendChild(bg);
-    const f = m.querySelector('input,textarea,select');
-    if (f) setTimeout(() => { f.focus(); if (f.tagName === 'TEXTAREA') { f.setSelectionRange(0, 0); f.scrollTop = 0; } }, 30);
+    app.inert = true;
+    if (previous) previous.inert = true;
+    const f = Array.from(m.querySelectorAll('input,textarea,select')).find((node) => !node.disabled && node.getClientRects().length);
+    (f || m).focus();
+    if (f && f.tagName === 'TEXTAREA') { f.setSelectionRange(0, 0); f.scrollTop = 0; }
     return { close, root: m };
   }
   function confirmBox(title, text, yes, danger) {
@@ -275,7 +303,8 @@
   function promptPw(title, text) {
     return new Promise((res) => {
       let done = false;
-      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+        'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
       const go = () => { done = true; m.close(); res(inp.value); };
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
       const m = modal(title, el('div', null, text ? el('p', null, text) : null, el('div', { class: 'field' }, el('label', null, T('Пароль от этой веб-панели (тот же, что при входе)')), inp)), [

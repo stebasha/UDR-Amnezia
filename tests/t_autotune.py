@@ -74,5 +74,28 @@ except ValueError:
 open(os.path.join(DD, "awg.env"), "w").write('MAIN=awgmain\nAUTO_TUNE=no\n')
 CLOCK["t"] += 90000
 check("выключено — ничего не делает", TL.autotune_tick() == [] and len(RUNS) == n0)
+
+TL.env = lambda: {"AUTO_TUNE_RECOVERY": "yes"}
+TL.is_xray = lambda t: t == "awgxray"
+TL.tunnels = lambda e=None: ["awgmain", "awgbackup", "awgxray"]
+TL.state = lambda: {"UPDATED": str(CLOCK["t"])}
+TL.hs_age = lambda t: -1
+RUNS.clear()
+TL.recovery_tick()
+for _ in range(14):
+    CLOCK["t"] += 60
+    TL.recovery_tick()
+CLOCK["t"] += 59
+TL.recovery_tick()
+check("восстановление ждёт 15 минут", not RUNS)
+CLOCK["t"] += 1
+TL.recovery_tick()
+check("восстановление запускается на неактивном AWG", len(RUNS) == 1 and RUNS[-1][-2:] == ["recover", "awgmain"], RUNS)
+TL.recovery_tick()
+check("восстановление учитывает суточный интервал, активный канал и Xray", len(RUNS) == 1, RUNS)
+TL.state = lambda: {"UPDATED": str(CLOCK["t"] - 61)}
+CLOCK["t"] += 86400
+TL.recovery_tick()
+check("по устаревшему состоянию восстановление не запускается", len(RUNS) == 1, RUNS)
 print("autotune: %d ошибок" % len(FAILS))
 sys.exit(1 if FAILS else 0)

@@ -26,6 +26,7 @@ i=""; u=""; w=""; while [ $# -gt 0 ]; do case "$1" in --interface) i=$2; shift;;
 jc=$(awk -F' = ' '$1=="Jc"{print $2; exit}' "$STUB/applied.$i" 2>/dev/null); jmax=$(awk -F' = ' '$1=="Jmax"{print $2; exit}' "$STUB/applied.$i" 2>/dev/null)
 { [ -n "$jc" ] && [ "$jc" -lt 10 ]; } || { printf 000; exit 28; }
 if [[ $w == *http_code* && $u == https://1.1.1.1/ ]]; then printf 000; exit 28; fi
+if [[ $w == *http_code* && $u == https://8.8.8.8/ && -e $STUB/loss ]]; then printf 000; exit 28; fi
 case "$w" in *speed_download*) echo $(( 100000000 / (jmax + 30) ));; *time_connect*) echo 0.050;; *) printf 200;; esac
 S
 printf '#!/bin/bash\necho "10 packets transmitted, 10 received, 0%% packet loss, time 1ms"\necho "rtt min/avg/max/mdev = 1.0/20.0/30.0/1.0 ms"\n' > "$T/bin/ping"
@@ -48,6 +49,10 @@ echo "ACTIVE=awgmain" > "$STATEF"
 TN=$DD/obfs-tune.sh; fails=0
 ck(){ if eval "$2"; then echo "  OK   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 
+ck "восстановление: две серии связи проходят при одном недоступном HTTPS-узле" 'TUNE_STABILITY_PAUSE=0 "$TN" verify awgbackup "$(cat "$STUB/up.awgbackup")"'
+touch "$STUB/loss"
+ck "восстановление: два недоступных HTTPS-узла не дают закрепить набор" '! TUNE_STABILITY_PAUSE=0 "$TN" verify awgbackup "$(cat "$STUB/up.awgbackup")"'
+rm -f "$STUB/loss"
 ck "активный канал без --active — отказ, конфиг не тронут" '! "$TN" run awgmain client 2 > $T/o && grep -q "активный канал" $T/o && grep -q "^Jc = 4" $DD/main.conf'
 ck "неизвестный туннель и режим — отказ" '! "$TN" run awgxx >/dev/null && ! "$TN" run awgbackup turbo >/dev/null && ! "$TN" run awgbackup client 99 >/dev/null'
 cp $DD/backup.conf $T/bk0

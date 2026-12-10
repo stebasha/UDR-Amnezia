@@ -26,7 +26,7 @@ import time
 import urllib.parse
 import zlib
 
-VERSION = "1.12.0"
+VERSION = "1.13.0"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -424,9 +424,12 @@ def state():
 def management_socket(address, timeout=15, source_address=None):
     """TCP через активный туннель. Привязка сокета не меняет маршруты остальных программ."""
     st = state()
-    iface = st.get("ACTIVE", "")
-    if st.get("WAN_FALLBACK") == "1" or not NAME_RE.fullmatch(iface):
+    recovery_iface = os.environ.get("AWG_RECOVERY_IFACE")
+    iface = recovery_iface or st.get("ACTIVE", "")
+    if (not recovery_iface and st.get("WAN_FALLBACK") == "1") or not NAME_RE.fullmatch(iface):
         raise OSError("управление через VPN: нет активного туннеля")
+    if iface == os.environ.get("AWG_RECOVERY_TARGET"):
+        raise OSError("для восстановления нужен отдельный канал управления")
     error = OSError("нет адреса для подключения через VPN")
     deadline = time.monotonic() + (timeout if timeout is not None else 15)
     for family, kind, proto, _, addr in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
@@ -675,6 +678,7 @@ SETTINGS = {
     "DNS_BLOCK_DOT": (v_choice("yes", "no"), ["awg-guard"], "Запретить DNS-over-TLS и DNS по IPv6 мимо роутера"),
     "TRAFFIC_ACCT": (v_choice("yes", "no"), [], "Учёт трафика по устройствам"),
     "AUTO_TUNE": (v_choice("yes", "no"), [], "Автоподбор обфускации при деградации"),
+    "AUTO_TUNE_RECOVERY": (v_choice("yes", "no"), [], "Автоматическое восстановление AmneziaWG"),
     "UI_FIX": (v_choice("yes", "no"), ["awg-self"], "unifi.ui.com через туннель"),
     "UI_DOMAINS": (v_domains, ["awg-self"], "Домены UniFi"),
     "UI_DNS": (v_ipv4, ["awg-self"], "DNS для доменов UniFi"),
@@ -693,6 +697,7 @@ SETTINGS = {
     "SEC_ALLOW_IPS": (v_hosts, ["awg-guard"], "Адреса, которые не блокируются никогда"),
 }
 DEFAULTS = {"FAILOVER_WAN": "yes", "RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
+            "AUTO_TUNE_RECOVERY": "no",
             "CHECK_RX_MIN": "65536", "CHECK_MAX_AGE": "60", "RECHECK_AFTER": "120", "RECHECK_SLOW": "30", "RECHECK_MAX": "60",
             "LEAK_GUARD": "no", "LEAK_V6": "block", "UI_FIX": "no", "UI_DOMAINS": "ui.com", "UI_DNS": "9.9.9.9",
             "DNS_ALL_TUNNEL": "no", "LISTS_MODE": "off", "DNS_INTERCEPT": "no", "DNS_BLOCK_DOT": "no", "TRAFFIC_ACCT": "no", "AUTO_TUNE": "no",

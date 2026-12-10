@@ -146,6 +146,20 @@ ck "обфускация: код 0, туннель работает" '[ $rc = 0 
 ck "обфускация: S1–H4 новые и одинаковые на обеих сторонах" 'for k in S1 S2 H1 H2 H3 H4 Jc; do [ "$(get "$DD/backup.conf" $k)" = "$(get "$SRVCONF" $k)" ] || exit 1; done; [ "$(get "$SRVCONF" H1)" != 1111 ] && [ "$(get "$SRVCONF" S1)" != 30 ]'
 ck "обфускация: ключи не тронуты, файл параметров убран" 'grep -q "$(get "$T/rt.1" PrivateKey)" "$DD/backup.conf" && [ ! -e "$VROOT/awg-obf.txt" ] && ! ls -d "$DD"/.obf.* >/dev/null 2>&1'
 ck "обфускация: S1+56 ≠ S2, Jmax > Jmin" 's1=$(get "$SRVCONF" S1); s2=$(get "$SRVCONF" S2); [ $((s1+56)) -ne "$s2" ] && [ "$(get "$SRVCONF" Jmax)" -gt "$(get "$SRVCONF" Jmin)" ]'
+printf '#!/bin/bash\n[[ "$1" == verify && ! -e "$STUB/recovery-fail" ]]\n' > "$DD/obfs-tune.sh"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$STUB/vps-timer.log"\n' > "$VBIN/systemd-run"
+chmod 755 "$DD/obfs-tune.sh" "$VBIN/systemd-run"
+cp "$SRVCONF" "$T/recover.srv"; cp "$DD/backup.conf" "$T/recover.rt"
+touch "$STUB/recovery-fail"
+"$V" obfs awgbackup --recover > "$T/rec1" 2>&1; rc=$?
+ck "восстановление VPS: резервный таймер и откат при неудачной проверке" '[ "$rc" = 1 ] && grep -q -- "--on-active=5min" "$STUB/vps-timer.log" && cmp -s "$T/recover.srv" "$SRVCONF" && cmp -s "$T/recover.rt" "$DD/backup.conf"'
+rm -f "$STUB/recovery-fail"
+"$V" obfs awgbackup --recover > "$T/rec2" 2>&1; rc=$?
+ck "восстановление VPS: успешный набор закреплён, таймер отменён" '[ "$rc" = 0 ] && grep -q "stop awg-obfs-rollback-.*.timer" "$STUB/vps-systemctl.log" && hs && ! cmp -s "$T/recover.srv" "$SRVCONF"'
+printf '\n[Peer]\nPublicKey = other\n' >> "$SRVCONF"
+"$V" obfs awgbackup --recover > "$T/rec3" 2>&1; rc=$?
+ck "восстановление VPS: общий сервер исключён" '[ "$rc" = 2 ] && grep -q "сервер обслуживает других клиентов" "$T/rec3"'
+cp "$T/recover.srv" "$SRVCONF"; cp "$T/recover.rt" "$DD/backup.conf"; "$DD/up.sh" awgbackup
 printf 'MAIN=awgmain\nBACKUP=awgbackup\nVPS_IP=203.0.113.9\nTUNNELS_EXTRA="awgalt1"\n' > "$DD/awg.env"
 sed 's/^H1 = .*/H1 = 5-100/' "$DD/backup.conf" > "$DD/awgalt1.conf"
 ck "обфускация: AWG 2.0 (H — диапазон) не трогаем" '! "$V" obfs awgalt1 > "$T/o4" && grep -q "AWG 2.0" "$T/o4"'

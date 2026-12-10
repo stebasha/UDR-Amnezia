@@ -247,24 +247,52 @@
   const ok = (m) => toast(m, 'ok');
   const err = (e) => toast(e && e.message ? e.message : String(e), 'err');
 
+  let modalId = 0;
   function modal(title, body, buttons, opts) {
     opts = opts || {};
+    const opener = document.activeElement;
+    const previous = Array.from(document.querySelectorAll('.modal-bg')).pop();
+    const app = $('#app');
+    const label = 'dialog-title-' + (++modalId);
     const bg = el('div', { class: 'modal-bg' });
-    const close = () => { bg.remove(); document.removeEventListener('keydown', esc); if (opts.onclose) opts.onclose(); };
-    // Esc закрывает только верхнее окно (раньше закрывались все открытые разом — например, редактор вместе со сравнением)
-    const esc = (e) => { if (e.key === 'Escape' && Array.from(document.querySelectorAll('.modal-bg')).pop() === bg) close(); };
+    const close = () => {
+      if (!bg.isConnected) return;
+      bg.remove();
+      document.removeEventListener('keydown', keys);
+      const top = Array.from(document.querySelectorAll('.modal-bg')).pop();
+      if (top) top.inert = false;
+      app.inert = Boolean(top);
+      if (opener && opener.isConnected && (!top || top.contains(opener))) opener.focus({ preventScroll: true });
+      if (opts.onclose) opts.onclose();
+    };
+    const keys = (e) => {
+      if (Array.from(document.querySelectorAll('.modal-bg')).pop() !== bg) return;
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const items = Array.from(m.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]'))
+        .filter((node) => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length);
+      const first = items[0], last = items[items.length - 1];
+      if (!first || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last || m : first || m).focus();
+      }
+    };
     const ft = el('div', { class: 'ft' });
-    const m = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true' },
-      el('div', { class: 'hd' }, el('h2', null, title), el('button', { class: 'btn ghost icon', 'aria-label': T('Закрыть'), onclick: close }, icon('x'))),
+    const m = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': label, tabindex: -1 },
+      el('div', { class: 'hd' }, el('h2', { id: label }, title), el('button', { class: 'btn ghost icon', 'aria-label': T('Закрыть'), onclick: close }, icon('x'))),
       el('div', { class: 'bd' }, body), ft);
     for (const b of buttons || []) ft.appendChild(b);
     if (!(buttons || []).length) ft.remove();
     bg.appendChild(m);
+    bg.addEventListener('dismiss-dialog', close);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg && !opts.sticky) close(); });
-    document.addEventListener('keydown', esc);
+    document.addEventListener('keydown', keys);
     document.body.appendChild(bg);
-    const f = m.querySelector('input,textarea,select');
-    if (f) setTimeout(() => { f.focus(); if (f.tagName === 'TEXTAREA') { f.setSelectionRange(0, 0); f.scrollTop = 0; } }, 30);
+    app.inert = true;
+    if (previous) previous.inert = true;
+    const f = Array.from(m.querySelectorAll('input,textarea,select')).find((node) => !node.disabled && node.getClientRects().length);
+    (f || m).focus();
+    if (f && f.tagName === 'TEXTAREA') { f.setSelectionRange(0, 0); f.scrollTop = 0; }
     return { close, root: m };
   }
   function confirmBox(title, text, yes, danger) {
@@ -279,7 +307,8 @@
   function promptPw(title, text) {
     return new Promise((res) => {
       let done = false;
-      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+      const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+        'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
       const go = () => { done = true; m.close(); res(inp.value); };
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
       const m = modal(title, el('div', null, text ? el('p', null, text) : null, el('div', { class: 'field' }, el('label', null, T('Пароль от этой веб-панели (тот же, что при входе)')), inp)), [
@@ -290,7 +319,8 @@
   }
   // ===================================================================== перезагрузка роутера
   function rebootDialog() {
-    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+      'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
     const go = el('button', { class: 'btn danger' }, icon('power', 'sm'), T('Перезагрузить'));
     const run = () => busy(go, async () => {
       if (!pw.value) { err(T('Введите текущий пароль')); pw.focus(); return; }
@@ -339,6 +369,8 @@
   // ===================================================================== вход
   function showLogin(setup) {
     stopTimers();
+    S.csrf = '';
+    Array.from(document.querySelectorAll('.modal-bg')).reverse().forEach((bg) => bg.dispatchEvent(new Event('dismiss-dialog')));
     const app = $('#app');
     app.className = '';
     const u = el('input', { class: 'input', id: 'lu', autocomplete: 'username', value: 'admin', autocapitalize: 'off', spellcheck: 'false' });
@@ -382,9 +414,33 @@
   function shell() {
     const app = $('#app');
     app.className = '';
-    const side = el('nav', { class: 'side', 'aria-label': T('Разделы') },
+    const side = el('nav', { class: 'side', id: 'section-nav', 'aria-label': T('Разделы') },
       NAV.map(([id, name, ic]) => el('a', { class: 'nav', href: '#/' + id, 'data-page': id, title: name }, icon(ic), el('span', null, name))),
       el('div', { class: 'foot', id: 'side-foot' }));
+    const navButton = el('button', { type: 'button', class: 'btn mobile-nav', 'aria-controls': side.id, 'aria-expanded': 'false' }, T('Разделы'));
+    const openNav = (open) => {
+      side.classList.toggle('open', open);
+      navButton.setAttribute('aria-expanded', String(open));
+    };
+    navButton.addEventListener('click', () => {
+      const open = !side.classList.contains('open');
+      openNav(open);
+      if (open) (side.querySelector('[aria-current="page"]') || side.querySelector('a')).focus();
+    });
+    side.addEventListener('click', (e) => {
+      if (e.target.closest('a') && side.classList.contains('open')) {
+        openNav(false);
+        navButton.focus();
+      }
+    });
+    const closeNav = (e) => {
+      if (e.key === 'Escape' && side.classList.contains('open') && navButton.offsetWidth) {
+        openNav(false);
+        navButton.focus();
+      }
+    };
+    side.addEventListener('keydown', closeNav);
+    navButton.addEventListener('keydown', closeNav);
     const thIcon = { auto: 'auto', light: 'sun', dark: 'moon' };
     const thBtn = el('button', { class: 'btn ghost icon', title: T('Тема'), 'aria-label': T('Тема') });
     const setThIcon = () => replace(thBtn, icon(thIcon[themeGet()]));
@@ -400,6 +456,7 @@
     av.addEventListener('click', (e) => { e.stopPropagation(); userMenu(); });
     const top = el('header', { class: 'top' },
       el('div', { class: 'brand' }, logo(), el('span', { class: 'nm2' }, 'UDR-Amnezia'), el('span', { class: 'ver', id: 'ver' }, S.version)),
+      navButton,
       el('div', { class: 'host', id: 'host' }),
       el('div', { class: 'actions' }, el('span', { id: 'gstat' }),
         el('button', { class: 'btn ghost langsw', title: LANG === 'en' ? 'Русский' : 'English', onclick: () => setLang(LANG === 'en' ? 'ru' : 'en') }, LANG === 'en' ? 'RU' : 'EN'), thBtn, av));
@@ -437,7 +494,12 @@
     if (!host) return;
     replace(host, icon('router', 'sm'), el('span', { class: 'hn' }, ov.host));
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
-    replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
+    const status = $('#gstat');
+    let pill = status.querySelector('a');
+    if (!pill) { pill = el('a', { href: '#/overview' }); status.appendChild(pill); }
+    pill.className = 'pill ' + lv[0];
+    pill.setAttribute('aria-label', lv[1]);
+    replace(pill, el('span', { class: 'dot ' + lv[0] }), el('span', { class: 'status-label' }, lv[1]));
     replace($('#ver'), 'v' + ov.version);
     replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }
@@ -450,7 +512,12 @@
     stopTimers();
     S.redraw = null;
     S.page = page;
-    document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('on', n.dataset.page === page));
+    document.querySelectorAll('.nav').forEach((n) => {
+      const current = n.dataset.page === page;
+      n.classList.toggle('on', current);
+      if (current) n.setAttribute('aria-current', 'page');
+      else n.removeAttribute('aria-current');
+    });
     const main = $('#main');
     clear(main);
     window.scrollTo(0, 0);
@@ -469,7 +536,7 @@
   function tabs(items, cur, onpick) {
     const bar = el('div', { class: 'tabs', role: 'tablist' });
     for (const [id, name] of items) {
-      bar.appendChild(el('button', { class: 'tab' + (id === cur ? ' on' : ''), role: 'tab', onclick: () => onpick(id) }, name));
+      bar.appendChild(el('button', { class: 'tab' + (id === cur ? ' on' : ''), role: 'tab', 'aria-selected': String(id === cur), onclick: () => onpick(id) }, name));
     }
     return bar;
   }
@@ -565,7 +632,10 @@
         c.globalAlpha = 0.12; c.fillStyle = col; c.fill(); c.globalAlpha = 1;
       }
       c.beginPath();
-      s.points.forEach((p, i) => (i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))));
+      s.points.forEach((p, i) => {
+        if (i && (!opts.maxGap || p[0] - s.points[i - 1][0] <= opts.maxGap)) c.lineTo(X(p[0]), Y(p[1]));
+        else c.moveTo(X(p[0]), Y(p[1]));
+      });
       c.strokeStyle = col; c.lineWidth = 1.8; c.setLineDash(s.dash ? [5, 4] : []); c.stroke(); c.setLineDash([]);
     }
     cv.onmousemove = (e) => {
@@ -576,9 +646,9 @@
       for (const s of series) {
         let best = null;
         for (const p of s.points) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
-        if (best) rows.push([s, best]);
+        if (best && (!opts.maxGap || Math.abs(best[0] - t) <= opts.maxGap / 2)) rows.push([s, best]);
       }
-      if (!rows.length) return;
+      if (!rows.length) { if (tip) tip.remove(); tip = null; return; }
       if (!tip) { tip = el('div', { class: 'chart-tip' }); wrap.appendChild(tip); }
       replace(tip, el('div', { class: 'muted' }, fmtTime(rows[0][1][0], true)),
         rows.map(([s, p]) => el('div', null, s.name + ': ', el('b', null, F(p[1])))));
@@ -643,21 +713,26 @@
     const top = cy - (n - 1) * rowH / 2;
     tl.forEach((t, i) => {
       const y = top + i * rowH;
-      const st = t.status === 'active' ? 'ok' : t.status === 'standby' ? 'ok' : t.status === 'nohs' ? 'warn' : 'crit';
-      links.appendChild(link(xR + 70, cy, xT - 72, y, t.active ? 'act' : t.status === 'standby' ? 'idle' : st));
+      const st = t.recovering ? 'warn' : t.status === 'active' ? 'ok' : t.status === 'standby' ? 'ok' : t.status === 'nohs' ? 'warn' : 'crit';
+      links.appendChild(link(xR + 70, cy, xT - 72, y, t.recovering ? st : t.active ? 'act' : t.status === 'standby' ? 'idle' : st));
       links.appendChild(link(xT + 72, y, xI - 58, cy, t.active ? 'act' : 'idle'));
       const nm = t.label || t.name;
       nodes.appendChild(node(xT, y, 144, 54, 'shield', nm.length > 13 ? nm.slice(0, 12) + '…' : nm,
-        (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
+        t.recovering ? T('восстановление') : (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
         '', t.active ? 'ok' : st === 'ok' ? 'idle' : st));
     });
-    nodes.appendChild(node(xI, cy, 116, 56, 'globe', T('Интернет'), ov.wan.if || 'WAN', '', ov.active ? 'ok' : 'crit'));
+    nodes.appendChild(node(xI, cy, 116, 56, 'globe', T('Интернет'), ov.wan.if || 'WAN', '', ov.active ? 'ok' : ov.wan_fallback ? 'warn' : 'idle'));
     // прямой WAN (без PBR)
     const yb = H - 22;
-    links.appendChild(sv('path', { d: 'M' + xR + ' ' + (cy + 31) + ' L' + xR + ' ' + yb + ' L' + xI + ' ' + yb + ' L' + xI + ' ' + (cy + 28), class: 'link idle' }));
-    nodes.appendChild(sv('text', { x: (xR + xI) / 2, y: yb - 6, class: 'm', 'text-anchor': 'middle' }, T('напрямую через ') + (ov.wan.if || 'WAN') + T(' — устройства вне PBR')));
+    links.appendChild(sv('path', { d: 'M' + xR + ' ' + (cy + 31) + ' L' + xR + ' ' + yb + ' L' + xI + ' ' + yb + ' L' + xI + ' ' + (cy + 28), class: 'link ' + (ov.wan_fallback ? 'warn' : 'idle') }));
+    nodes.appendChild(sv('text', { x: (xR + xI) / 2, y: yb - 6, class: 'm', 'text-anchor': 'middle' }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')));
     s.appendChild(links); s.appendChild(nodes);
-    return s;
+    return [s, el('div', { class: 'topo-compact stack' },
+      el('div', { class: 'row between wrap' }, el('b', null, ov.host),
+        el('span', { class: 'badge ' + (ov.pbr.killswitch ? 'ok' : 'crit') }, ov.pbr.killswitch ? T('kill switch: есть') : T('kill switch: НЕТ'))),
+      tl.map((t) => el('div', { class: 'row between wrap' }, el('span', null, t.label || t.name),
+        el('span', { class: 'badge ' + (t.recovering ? 'warn' : STATUS[t.status][0]) }, t.recovering ? T('восстановление') : STATUS[t.status][1]))),
+      el('div', { class: 'badge ' + (ov.wan_fallback ? 'warn' : '') }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')))];
   }
 
   // ===================================================================== ОБЗОР
@@ -668,6 +743,9 @@
     const evs = el('div');
     const svcs = el('div');
     const chartWrap = el('div', { class: 'chart-wrap' });
+    const quality = ['Задержка', 'Потери'].map(() => el('div', { class: 'chart-wrap quality' }));
+    const qualitySel = el('select', { class: 'input', 'aria-label': T('Канал для графиков качества') });
+    qualitySel.style.width = 'auto';
     const clBox = el('div', { class: 'empty' }, T('загрузка…'));
     const upBox = el('div', { class: 'stack' });
     const drawUp = () => replace(upBox, (S.ov ? S.ov.tunnels : []).map((t) => el('div', null, el('div', { class: 'row small' }, el('span', { class: 'dot ' + dotFor(t.status) }), el('b', null, t.label || t.name), el('span', { class: 'muted' }, ROLE[t.role])), uptimeBar(hist, t.name))));
@@ -695,6 +773,9 @@
         card(T('Схема'), topo, { icon: 'layers' }),
         card(T('События'), evs, { icon: 'activity', flush: true, right: el('a', { class: 'btn sm ghost', href: '#/logs' }, T('Все')) })),
       el('div', { class: 'spacer' }),
+      card(T('Качество за 24 часа'), el('div', { class: 'grid g-2' },
+        ...['Задержка', 'Потери'].map((name, i) => el('div', null, el('h3', null, T(name)), quality[i]))), { icon: 'activity', right: qualitySel }),
+      el('div', { class: 'spacer' }),
       el('div', { class: 'grid g-2' },
         card(T('Трафик'), el('div', { class: 'stack' }, chartWrap, legend), { icon: 'activity', id: 'traffic', right: el('div', { class: 'row' }, tunSel, seg, csv) }),
         card(T('Службы'), svcs, { icon: 'cpu', flush: true, right: el('a', { class: 'btn sm ghost', href: '#/settings/services' }, T('Управление')) })),
@@ -717,6 +798,20 @@
           el('h3', null, T('Роутер')), el('div', { class: 'checks' }, h.checks.map(checkRow))), [], { wide: true });
       }).catch(err);
     }
+    function drawQuality() {
+      const t = qualitySel.value;
+      ['rtt', 'loss'].forEach((key, i) => {
+        const points = hist.flatMap((p) => {
+          const sample = p.tun && p.tun[t];
+          const v = sample && sample[key];
+          if (key === 'rtt' && sample && Number(sample.loss) === 100) return [];
+          return v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0 ? [[p.t, Number(v)]] : [];
+        });
+        drawChart(quality[i], [{ name: T(i ? 'Потери' : 'Задержка'), color: i ? '--warn' : '--chart-rx', points }],
+          { fmt: (v) => Math.round(v) + (i ? '%' : T(' мс')), max: i ? 100 : 10, maxGap: 150, empty: T('Недостаточно замеров качества') });
+      });
+    }
+    qualitySel.addEventListener('change', drawQuality);
     function drawMain() {
       const t = S.chartTun;
       if (!t) return;
@@ -748,7 +843,7 @@
       const is = legend.querySelectorAll('i');
       is[0].style.background = cssVar('--chart-rx'); is[1].style.background = cssVar('--chart-tx');
     }
-    S.redraw = drawMain;
+    S.redraw = () => { drawMain(); drawQuality(); };
     function render(ov) {
       S.ov = ov;
       updateChrome(ov);
@@ -763,7 +858,7 @@
       const bar = (pct) => { const i = el('i'); i.style.width = Math.max(0, Math.min(100, pct)) + '%'; return el('div', { class: 'bar' }, i); };
       replace(kpis,
         kpi(T('Состояние'), 'shield', [el('span', { class: 'dot ' + lv[0] + ' pulse' }), el('span', { class: 't' }, lv[1])], nAl ? T('замечаний: ') + nAl : T('без замечаний'), null, lv[0], () => alertsModal(ov), T('Все замечания')),
-        kpi(T('Канал'), 'tunnel', el('span', { class: 't' }, act ? (act.label || act.name) : T('нет')), act ? (act.name + (ov.forced ? T(' · выбран вручную') : T(' · авто'))) : T('трафик PBR заблокирован'), null, act ? 'ok' : 'crit', () => { location.hash = '#/tunnels'; }, T('Туннели')),
+        kpi(T('Канал'), 'tunnel', el('span', { class: 't' }, act ? (act.label || act.name) : ov.wan_fallback ? T('Аварийный WAN') : T('нет')), act ? (act.name + (ov.forced ? T(' · выбран вручную') : T(' · авто'))) : ov.wan_fallback ? T('трафик идёт напрямую') : T('трафик PBR заблокирован'), null, act ? 'ok' : ov.wan_fallback ? 'warn' : 'crit', () => { location.hash = '#/tunnels'; }, T('Туннели')),
         kpi('Handshake', 'clock', el('span', { class: 't' }, act && act.handshake >= 0 ? fmtAge(act.handshake) : '—'), act ? qText(act) : '', null, act && act.handshake >= 0 && act.handshake < 180 ? 'ok' : 'warn', () => { if (act) tunnelTest(act); }, T('Тест активного канала')),
         kpi(T('Скорость'), 'activity', el('span', { class: 't' }, r ? fmtBits(r[1]) : '—'), r ? '↑ ' + fmtBits(r[2]) : T('нет данных'), null, '', () => { $('#traffic').scrollIntoView({ behavior: 'smooth' }); }, T('График трафика')),
         kpi(T('За 7 дней'), 'okc', el('span', { class: 't' }, onMain + '%'), T('на основном · переключений: ') + ov.stats.switch, bar(onMain), onMain >= 99 ? 'ok' : 'warn', () => { location.hash = '#/logs/events'; }, T('События и статистика')),
@@ -780,12 +875,18 @@
         replace(tunSel, ov.tunnels.map((t) => el('option', { value: t.name }, t.label ? t.label + ' (' + t.name + ')' : t.name)));
       }
       tunSel.value = S.chartTun;
+      if (Array.from(qualitySel.options).map((o) => o.value).join() !== names.join()) {
+        const chosen = qualitySel.value;
+        replace(qualitySel, ov.tunnels.map((t) => el('option', { value: t.name }, t.label || t.name)));
+        qualitySel.value = names.includes(chosen) ? chosen : S.chartTun;
+        drawQuality();
+      }
     }
     every(5000, async () => { try { render(await api('/api/overview')); } catch (e) { if (!(e instanceof ApiErr && e.auth)) replace(alerts, el('div', { class: 'alert crit' }, icon('alert'), el('div', null, e.message))); } });
     every(2000, async () => { S.live = (await api('/api/live')).live; if (S.histMode === 'live') drawMain(); });
-    every(60000, async () => { hist = S.hist = (await api('/api/history')).points; if (S.histMode === 'day') drawMain(); drawUp(); });
+    every(60000, async () => { hist = S.hist = (await api('/api/history')).points; if (S.histMode === 'day') drawMain(); drawUp(); drawQuality(); });
     every(10000, async () => { const c = await api('/api/clients'); replace(clBox, clientsTable(c.clients.slice(0, 6), true)); clBox.className = ''; });
-    const ro = new ResizeObserver(() => drawMain());
+    const ro = new ResizeObserver(() => { drawMain(); drawQuality(); });
     ro.observe(chartWrap);
   };
 
@@ -1266,7 +1367,9 @@
     const gauges = el('div', { class: 'grid g-gauge' });
     const checks = el('div', { class: 'checks' });
     const cpuC = el('div', { class: 'chart-wrap sm' }), memC = el('div', { class: 'chart-wrap sm' }), tC = el('div', { class: 'chart-wrap sm' }), ctC = el('div', { class: 'chart-wrap sm' });
-    const disks = el('div'), procs = el('div'), info = el('div');
+    const disks = el('div', { class: 'tbl-wrap', tabindex: 0, role: 'region', 'aria-label': T('Диски') });
+    const procs = el('div', { class: 'tbl-wrap', tabindex: 0, role: 'region', 'aria-label': T('Процессы: больше всего памяти') });
+    const info = el('div');
     add(main, [head(T('Роутер'), el('button', { class: 'btn', onclick: () => load() }, icon('refresh', 'sm'), T('Обновить')), rebootBtn()),
       gauges, el('div', { class: 'spacer' }),
       el('div', { class: 'grid g-2' },
@@ -1330,34 +1433,67 @@
         compact ? null : el('td', { class: 'r nowrap' }, c.bytes ? fmtBytes(c.bytes) : '—'),
         compact ? null : el('td', { class: 'mono small muted' }, c.top.join(', ')))))));
   }
-  function clientRoutesCard(onSave) {
+  function clientRoutesCard() {
     const box = el('div', { class: 'stack' }, T('Загрузка…'));
     api('/api/client-routes').then(({ devices }) => {
       const search = el('input', { class: 'input', type: 'search', placeholder: T('поиск по имени, IP, MAC'), 'aria-label': T('Устройство') });
-      const entries = el('div', { class: 'stack country-list' });
+      const filter = el('select', { class: 'input', 'aria-label': T('Фильтр маршрутов') },
+        [['all', 'Все устройства'], ['custom', 'С ручным правилом'], ['vpn', 'Только через VPN'], ['direct', 'Напрямую']]
+          .map(([value, name]) => el('option', { value }, T(name))));
+      const entries = el('tbody');
       const rows = devices.map((d) => {
-        const name = [d.name, d.ip, d.mac].filter(Boolean).join(' · ');
+        const name = d.name || d.mac;
         const mode = el('select', { class: 'input', 'aria-label': name },
           [['', T('По правилам UniFi и GeoIP')], ['vpn', T('Только через VPN')], ['direct', T('Напрямую')]]
             .map(([value, label]) => el('option', { value, selected: value === d.mode }, label)));
-        const line = el('label', { class: 'row between wrap' }, el('span', null, name), mode);
-        return { mac: d.mac, term: name.toLowerCase(), mode, line };
+        const line = el('tr', null,
+          el('th', { scope: 'row' }, el('b', null, name), d.name ? el('span', { class: 'mono small muted device-mac' }, d.mac) : null,
+            d.ip ? el('span', { class: 'mono small muted device-ip-narrow' }, d.ip) : null),
+          el('td', { class: 'mono small device-ip' }, d.ip || '—'), el('td', null, mode));
+        return { mac: d.mac, term: [d.name, d.ip, d.mac].join(' ').toLowerCase(), mode, line, saved: d.mode };
       });
-      const save = el('button', { class: 'btn primary' }, T('Применить'));
+      const save = el('button', { class: 'btn primary', disabled: true }, T('Применить'));
+      const reset = el('button', { class: 'btn', disabled: true }, T('Отменить изменения'));
+      const pending = el('span', { class: 'small muted', 'aria-live': 'polite' });
+      const empty = el('div', { class: 'empty hidden' }, T('По фильтру ничего не найдено'));
+      let saving = false;
+      const update = () => {
+        const term = search.value.trim().toLowerCase();
+        let visible = 0, changed = 0;
+        for (const r of rows) {
+          const match = r.term.includes(term) && (filter.value === 'all' || (filter.value === 'custom' ? Boolean(r.mode.value) : r.mode.value === filter.value));
+          const dirty = r.mode.value !== r.saved;
+          r.line.classList.toggle('hidden', !match);
+          r.line.classList.toggle('hl', dirty);
+          r.mode.disabled = saving;
+          visible += Number(match);
+          changed += Number(dirty);
+        }
+        empty.classList.toggle('hidden', visible !== 0);
+        pending.textContent = changed ? T('Изменено устройств: ') + changed : '';
+        save.disabled = reset.disabled = saving || !changed;
+      };
       save.addEventListener('click', () => busy(save, async () => {
+        saving = true;
+        update();
         try {
           const values = rows.filter((r) => r.mode.value).map((r) => r.mac + ',' + r.mode.value).join(' ');
           const result = await api('/api/settings', { values: { CLIENT_ROUTES: values } });
-          if (result.ok) { ok(result.msg); if (onSave) onSave(); } else err(result.msg);
+          if (result.ok) { for (const r of rows) r.saved = r.mode.value; ok(result.msg); } else err(result.msg);
         } catch (e) { err(e); }
-      }));
-      search.addEventListener('input', () => {
-        const term = search.value.trim().toLowerCase();
-        for (const r of rows) r.line.classList.toggle('hidden', !r.term.includes(term));
-      });
+        finally { saving = false; }
+      }).finally(update));
+      reset.addEventListener('click', () => { for (const r of rows) r.mode.value = r.saved; update(); });
+      search.addEventListener('input', update);
+      filter.addEventListener('change', update);
+      entries.addEventListener('change', update);
       add(entries, rows.map((r) => r.line));
+      const table = el('table', { class: 'tbl device-routes' }, el('thead', null, el('tr', null,
+        el('th', { scope: 'col' }, T('Устройство')), el('th', { scope: 'col', class: 'device-ip' }, 'IP'), el('th', { scope: 'col' }, T('Маршрут')))), entries);
       replace(box, el('p', { class: 'small muted' }, T('Ручной режим важнее GeoIP и исключений. Правило привязано к MAC. При отказе всех туннелей действует настройка аварийного WAN.')),
-        rows.length ? [search, entries, save] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));
+        rows.length ? [el('div', { class: 'row wrap device-route-tools' }, search, filter), el('div', { class: 'tbl-wrap' }, table), empty,
+          el('div', { class: 'row wrap' }, save, reset, pending)] : el('div', { class: 'empty' }, T('Подключите устройство к локальной сети, чтобы выбрать его.')));
+      update();
     }).catch((e) => { box.textContent = e.message; });
     return card(T('Маршруты устройств'), box, { icon: 'users' });
   }
@@ -1528,15 +1664,16 @@
       el('div', { class: 'alert info' }, icon('info'), el('div', null, T('Какие устройства идут через туннель, задаётся в UniFi Network: Settings → Routing → Policy-Based Routes (профиль '), el('b', null, p.RAIL_IF || '—'), T('). Здесь — то, что работает поверх: домены, исключения, защита от утечек.'))),
       domain.node,
       outCard,
-      clientRoutesCard(domain.refreshClients),
+      el('a', { class: 'btn', href: '#/clients' }, icon('users'), T('Маршруты устройств')),
       // всё, что решает «туннель или напрямую», — в одной форме: режим, страны и исключения в обе стороны
       settingsForm(T('Списки, GeoIP и исключения'), 'layers', ['LISTS_MODE', 'GEO_COUNTRIES', 'DIRECT_DOMAINS', 'TUN_DOMAINS', 'DIRECT_SUBNETS', 'TUN_CLIENTS', 'LIST_URLS'], d, listsStatus(), true),
-      el('details', null, el('summary', null, T('Дополнительные настройки')),
+      el('details', { class: 'advanced-routing' }, el('summary', null, T('Дополнительные настройки')),
+      el('div', { class: 'advanced-routing-body stack' },
       pbr,
       settingsForm(T('Защита от утечек'), 'shield', ['LEAK_GUARD', 'LEAK_V6'], d),
       settingsForm(T('DNS устройств'), 'search', ['DNS_INTERCEPT', 'DNS_CLIENTS', 'DNS_BLOCK_DOT', 'DNS_ALL_TUNNEL'], d),
       settingsForm(T('VPN-сервер роутера'), 'users', ['EXTRA_SUBNETS'], d),
-      settingsForm(T('Облако UniFi'), 'globe', ['UI_FIX', 'UI_DOMAINS', 'UI_DNS'], d)));
+      settingsForm(T('Облако UniFi'), 'globe', ['UI_FIX', 'UI_DOMAINS', 'UI_DNS'], d))));
   };
 
   // ===================================================================== ИНСТРУМЕНТЫ
@@ -1600,13 +1737,12 @@
     const details = el('input', { type: 'checkbox' });
     const target = el('select', { class: 'input hidden', 'aria-label': T('Устройство') },
       el('option', { value: '' }, T('Основной PBR')));
-    const refreshClients = () => api('/api/client-routes').then(({ devices }) => {
+    api('/api/client-routes').then(({ devices }) => {
       const fixed = devices.filter((d) => d.mode), selected = target.value;
       replace(target, el('option', { value: '' }, T('Основной PBR')),
         fixed.map((d) => el('option', { value: d.mac, selected: d.mac === selected }, [d.name, d.ip].filter(Boolean).join(' · ') || d.mac)));
       target.classList.toggle('hidden', !fixed.length);
     }).catch(() => {});
-    refreshClients();
     const form = el('form', null,
       el('div', { class: 'input-group' }, dom, el('button', { type: 'submit', class: 'btn primary' }, icon('search', 'sm'), T('Проверить'))),
       target,
@@ -1616,7 +1752,7 @@
       const domain = dom.value.trim();
       if (domain) runTool({ tool: 'domain-check', domain, client: target.value, mode: details.checked ? 'compare' : 'route' }, T('Проверка ') + domain);
     });
-    return { node: card(T('Проверка домена'), form, { icon: 'globe' }), refreshClients };
+    return { node: card(T('Проверка домена'), form, { icon: 'globe' }) };
   }
 
   PAGES.tools = function (main) {
@@ -2750,7 +2886,7 @@
           el('div', { class: 'field' }, el('label', null, T('Новых наборов')), cnt, el('span', { class: 'hint' }, T('1–12; первым меряется текущий')))),
         el('label', { class: 'row' }, act, T('Разрешить на активном канале (трафик устройств на время подбора пойдёт с перерывами)')),
         el('div', { class: 'row' }, go),
-        autoRow(r),
+        autoRow(r), recoveryRow(r),
         r.rows.length ? el('div', null, el('div', { class: 'small muted' }, T('Последний подбор: ') + r.head.tunnel + ' · ' + (r.head.mode === 'server' ? T('роутер и VPS') : r.head.mode === 'xui' ? T('роутер и 3x-ui') : T('только роутер')) + ' · ' + fmtTime(r.head.ts, true)),
           el('div', { class: 'tbl-wrap' }, el('table', { class: 'tbl' }, el('thead', null, el('tr', null, el('th', null, T('Набор')), el('th', null, T('Связь')),
             el('th', null, T('Потери · задержка · скорость')), el('th', null, T('Оценка')), el('th', null, T('Параметры')), el('th', null, ''))), el('tbody', null, rows)))) : null,
@@ -2766,6 +2902,23 @@
         el('div', { class: 'txt' }, el('b', null, T('Подбирать самому при деградации')),
           el('span', null, T('Неактивный канал 15 минут без handshake или с потерями выше порога — роутер сам подбирает «только роутер» (не чаще раза в сутки на канал) и присылает в Telegram лучший набор с кнопкой «Применить». Активный канал не трогается.')),
           r.auto && !r.bot ? el('span', { class: 'badge warn' }, T('нужен Telegram-бот (служба awg-bot)')) : null),
+        el('div', { class: 'ctl auto' }, el('label', { class: 'switch' }, cb, el('span', { class: 'knob' }))));
+    }
+    function recoveryRow(r) {
+      const cb = el('input', { type: 'checkbox', checked: r.recovery, 'aria-label': T('Автоматическое восстановление AmneziaWG') });
+      cb.addEventListener('change', async () => {
+        cb.disabled = true;
+        try {
+          const result = await api('/api/settings', { values: { AUTO_TUNE_RECOVERY: cb.checked ? 'yes' : 'no' } });
+          if (!result.ok) throw new Error(result.msg);
+          ok(T('Сохранено'));
+        } catch (e) { cb.checked = !cb.checked; err(e); }
+        finally { cb.disabled = false; }
+      });
+      return el('div', { class: 'setting' },
+        el('div', { class: 'txt' }, el('b', null, T('Автоматическое восстановление AmneziaWG')),
+          el('span', null, T('После 15 минут сбоя сначала переподключает неактивный туннель. Затем пробует до пяти наборов и сохраняет набор после двух проверок связи. На своём VPS или в 3x-ui меняет обе стороны, если подключение выделено роутеру и есть отдельный доступ к серверу.')),
+          el('span', null, T('До одной попытки в сутки на туннель. Ход восстановления — в журнале подбора и в событиях.'))),
         el('div', { class: 'ctl auto' }, el('label', { class: 'switch' }, cb, el('span', { class: 'knob' }))));
     }
     async function follow() {

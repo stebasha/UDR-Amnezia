@@ -13,7 +13,9 @@
     const gauges = el('div', { class: 'grid g-gauge' });
     const checks = el('div', { class: 'checks' });
     const cpuC = el('div', { class: 'chart-wrap sm' }), memC = el('div', { class: 'chart-wrap sm' }), tC = el('div', { class: 'chart-wrap sm' }), ctC = el('div', { class: 'chart-wrap sm' });
-    const disks = el('div'), procs = el('div'), info = el('div');
+    const disks = el('div', { class: 'tbl-wrap', tabindex: 0, role: 'region', 'aria-label': T('Диски') });
+    const procs = el('div', { class: 'tbl-wrap', tabindex: 0, role: 'region', 'aria-label': T('Процессы: больше всего памяти') });
+    const info = el('div');
     add(main, [head(T('Роутер'), el('button', { class: 'btn', onclick: () => load() }, icon('refresh', 'sm'), T('Обновить')), rebootBtn()),
       gauges, el('div', { class: 'spacer' }),
       el('div', { class: 'grid g-2' },

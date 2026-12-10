@@ -85,6 +85,39 @@ def main():
                     check("настройки → %s без ошибок JS" % t, not errors, errors[-3:])
             step("страницы", pages)
 
+            def narrow_screen():
+                page.set_viewport_size({"width": 320, "height": 720})
+                try:
+                    page.goto(URL + "#/overview")
+                    menu = page.get_by_role("button", name="Разделы", exact=True)
+                    nav = page.get_by_role("navigation", name="Разделы", exact=True)
+                    expect(menu).to_be_visible()
+                    expect(page.locator(".topo-compact")).to_be_visible()
+                    expect(nav).not_to_be_visible()
+                    menu.click()
+                    expect(menu).to_have_attribute("aria-expanded", "true")
+                    expect(nav.get_by_role("link", name="Обзор", exact=True)).to_be_focused()
+                    page.keyboard.press("Escape")
+                    expect(menu).to_be_focused()
+                    menu.click()
+                    nav.get_by_role("link", name="Клиенты", exact=True).click()
+                    expect(menu).to_have_attribute("aria-expanded", "false")
+                    expect(page.get_by_role("heading", name="Клиенты в туннеле", exact=True)).to_be_visible()
+                    for path in ("overview", "tunnels", "clients", "routing", "security", "tools", "system", "logs/events",
+                                 "settings/failover", "settings/vps", "settings/xui", "settings/backups"):
+                        page.goto(URL + "#/" + path)
+                        expect(page.locator("main h1").first).to_be_visible()
+                        page.wait_for_timeout(350)
+                        width = page.evaluate("document.documentElement.scrollWidth")
+                        overflow = [] if width <= 321 else page.evaluate("""() => [...document.querySelectorAll('header *, main *')]
+                            .filter(el => el.getBoundingClientRect().right > 321 && !el.closest('.tbl-wrap, .tabs'))
+                            .map(el => [el.tagName, el.getAttribute('class'), Math.round(el.getBoundingClientRect().right)])
+                            .sort((a, b) => b[2] - a[2]).slice(0, 5)""")
+                        check("320 px: %s помещается по ширине" % path, width <= 321, (width, overflow))
+                finally:
+                    page.set_viewport_size({"width": 1280, "height": 800})
+            step("мобильная навигация", narrow_screen)
+
             def lists_form():
                 page.goto(URL + "#/routing")
                 card = page.locator(".card", has=page.get_by_text("Списки, GeoIP и исключения", exact=True))
@@ -103,15 +136,26 @@ def main():
                 expect(search).not_to_be_visible()
                 check("маршрутизация: общий экран содержит проверку домена",
                       page.get_by_role("textbox", name="Домен", exact=True).count() == 1)
-                client_card = page.locator(".card", has=page.get_by_text("Маршруты устройств", exact=True))
-                device = client_card.get_by_role("combobox", name=re.compile("192.168.1.20"))
+                expect(page.get_by_role("heading", name="Маршруты устройств")).to_have_count(0)
+                page.get_by_role("link", name="Маршруты устройств").click()
+                client_card = page.locator(".card", has=page.get_by_role("heading", name="Маршруты устройств"))
+                device = client_card.get_by_role("combobox", name="iPhone-Aleks")
+                expect(device).to_be_visible()
+                expect(client_card.get_by_role("button", name="Применить")).to_be_disabled()
+                srch = client_card.get_by_role("searchbox")
+                srch.fill("nonexistent")
+                expect(device).not_to_be_visible()
+                srch.fill("192.168.1.20")
                 expect(device).to_be_visible()
                 device.select_option("vpn")
                 expect(device).to_have_value("vpn")
                 device.select_option("direct")
                 expect(device).to_have_value("direct")
-                check("маршрутизация: отдельных форм доменов и исключений больше нет",
-                      page.get_by_text("Исключения: напрямую мимо туннеля", exact=True).count() == 0)
+                expect(client_card.get_by_role("button", name="Применить")).to_be_enabled()
+                client_card.get_by_role("button", name="Отменить изменения").click()
+                expect(device).to_have_value("")
+                page.goto(URL + "#/overview")
+                expect(page.get_by_role("heading", name="Качество за 24 часа")).to_be_visible()
             step("форма списков", lists_form)
 
             def editor():
@@ -189,9 +233,11 @@ def main():
 
             def reboot():
                 page.goto(URL + "#/overview")
-                page.get_by_role("button", name="Перезагрузить").first.click()
+                opener = page.get_by_role("button", name="Перезагрузить").first
+                opener.click()
                 dlg = page.locator(".modal-bg").nth(0)
-                expect(dlg.get_by_text("Перезагрузить роутер?")).to_be_visible()
+                expect(dlg.get_by_role("dialog", name="Перезагрузить роутер?")).to_be_visible()
+                expect(dlg.locator("input[type=password]")).to_be_focused()
                 dlg.locator("input[type=password]").fill("wrong")
                 dlg.get_by_role("button", name="Перезагрузить").click()
                 expect(page.locator(".toast").last).to_contain_text("пароль")
@@ -201,6 +247,7 @@ def main():
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(300)
                 check("перезагрузка: Esc закрывает диалог", page.locator(".modal-bg").count() == 0)
+                expect(opener).to_be_focused()
             step("перезагрузка", reboot)
 
             def lang():

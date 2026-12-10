@@ -1,6 +1,7 @@
   // ===================================================================== перезагрузка роутера
   function rebootDialog() {
-    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password' });
+    const pw = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
+      'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
     const go = el('button', { class: 'btn danger' }, icon('power', 'sm'), T('Перезагрузить'));
     const run = () => busy(go, async () => {
       if (!pw.value) { err(T('Введите текущий пароль')); pw.focus(); return; }
@@ -49,6 +50,8 @@
   // ===================================================================== вход
   function showLogin(setup) {
     stopTimers();
+    S.csrf = '';
+    Array.from(document.querySelectorAll('.modal-bg')).reverse().forEach((bg) => bg.dispatchEvent(new Event('dismiss-dialog')));
     const app = $('#app');
     app.className = '';
     const u = el('input', { class: 'input', id: 'lu', autocomplete: 'username', value: 'admin', autocapitalize: 'off', spellcheck: 'false' });
@@ -92,9 +95,33 @@
   function shell() {
     const app = $('#app');
     app.className = '';
-    const side = el('nav', { class: 'side', 'aria-label': T('Разделы') },
+    const side = el('nav', { class: 'side', id: 'section-nav', 'aria-label': T('Разделы') },
       NAV.map(([id, name, ic]) => el('a', { class: 'nav', href: '#/' + id, 'data-page': id, title: name }, icon(ic), el('span', null, name))),
       el('div', { class: 'foot', id: 'side-foot' }));
+    const navButton = el('button', { type: 'button', class: 'btn mobile-nav', 'aria-controls': side.id, 'aria-expanded': 'false' }, T('Разделы'));
+    const openNav = (open) => {
+      side.classList.toggle('open', open);
+      navButton.setAttribute('aria-expanded', String(open));
+    };
+    navButton.addEventListener('click', () => {
+      const open = !side.classList.contains('open');
+      openNav(open);
+      if (open) (side.querySelector('[aria-current="page"]') || side.querySelector('a')).focus();
+    });
+    side.addEventListener('click', (e) => {
+      if (e.target.closest('a') && side.classList.contains('open')) {
+        openNav(false);
+        navButton.focus();
+      }
+    });
+    const closeNav = (e) => {
+      if (e.key === 'Escape' && side.classList.contains('open') && navButton.offsetWidth) {
+        openNav(false);
+        navButton.focus();
+      }
+    };
+    side.addEventListener('keydown', closeNav);
+    navButton.addEventListener('keydown', closeNav);
     const thIcon = { auto: 'auto', light: 'sun', dark: 'moon' };
     const thBtn = el('button', { class: 'btn ghost icon', title: T('Тема'), 'aria-label': T('Тема') });
     const setThIcon = () => replace(thBtn, icon(thIcon[themeGet()]));
@@ -110,6 +137,7 @@
     av.addEventListener('click', (e) => { e.stopPropagation(); userMenu(); });
     const top = el('header', { class: 'top' },
       el('div', { class: 'brand' }, logo(), el('span', { class: 'nm2' }, 'UDR-Amnezia'), el('span', { class: 'ver', id: 'ver' }, S.version)),
+      navButton,
       el('div', { class: 'host', id: 'host' }),
       el('div', { class: 'actions' }, el('span', { id: 'gstat' }),
         el('button', { class: 'btn ghost langsw', title: LANG === 'en' ? 'Русский' : 'English', onclick: () => setLang(LANG === 'en' ? 'ru' : 'en') }, LANG === 'en' ? 'RU' : 'EN'), thBtn, av));
@@ -147,7 +175,12 @@
     if (!host) return;
     replace(host, icon('router', 'sm'), el('span', { class: 'hn' }, ov.host));
     const lv = { ok: ['ok', T('Работает')], warn: ['warn', T('Внимание')], crit: ['crit', T('Проблема')] }[ov.level] || ['', '?'];
-    replace($('#gstat'), el('a', { class: 'pill ' + lv[0], href: '#/overview' }, el('span', { class: 'dot ' + lv[0] }), lv[1]));
+    const status = $('#gstat');
+    let pill = status.querySelector('a');
+    if (!pill) { pill = el('a', { href: '#/overview' }); status.appendChild(pill); }
+    pill.className = 'pill ' + lv[0];
+    pill.setAttribute('aria-label', lv[1]);
+    replace(pill, el('span', { class: 'dot ' + lv[0] }), el('span', { class: 'status-label' }, lv[1]));
     replace($('#ver'), 'v' + ov.version);
     replace($('#side-foot'), el('div', null, T('Активен: '), el('b', null, ov.wan_fallback ? 'WAN' : (ov.active || T('нет')))), el('div', null, T('Аптайм ') + fmtDur(ov.uptime)));
   }
@@ -160,7 +193,12 @@
     stopTimers();
     S.redraw = null;
     S.page = page;
-    document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('on', n.dataset.page === page));
+    document.querySelectorAll('.nav').forEach((n) => {
+      const current = n.dataset.page === page;
+      n.classList.toggle('on', current);
+      if (current) n.setAttribute('aria-current', 'page');
+      else n.removeAttribute('aria-current');
+    });
     const main = $('#main');
     clear(main);
     window.scrollTo(0, 0);
@@ -179,7 +217,7 @@
   function tabs(items, cur, onpick) {
     const bar = el('div', { class: 'tabs', role: 'tablist' });
     for (const [id, name] of items) {
-      bar.appendChild(el('button', { class: 'tab' + (id === cur ? ' on' : ''), role: 'tab', onclick: () => onpick(id) }, name));
+      bar.appendChild(el('button', { class: 'tab' + (id === cur ? ' on' : ''), role: 'tab', 'aria-selected': String(id === cur), onclick: () => onpick(id) }, name));
     }
     return bar;
   }

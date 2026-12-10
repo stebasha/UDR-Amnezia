@@ -818,6 +818,19 @@ def main():
               and sx.get("jc") == 5 and "Jc = 5" in cx, (p_.stdout + p_.stderr, sx))
         p_ = xo("xui-obfs", "awgxui3", "Jc=6 PostUp=evil", "--trial")
         check("3x-ui подбор: посторонние ключи отклоняются", p_.returncode == 2 and "неожиданный параметр" in p_.stdout, p_.stdout)
+        verifier = os.path.join(dd, "obfs-tune.sh")
+        for result in (1, 0):
+            with open(verifier, "w") as f:
+                f.write("#!/bin/sh\n[ \"$1\" = verify ] || exit 2\nexit %d\n" % result)
+            os.chmod(verifier, 0o700)
+            p_ = xo("xui-obfs", "awgxui3", P.replace("Jc=5", "Jc=7"), "--recover")
+            cx = open(os.path.join(dd, "awgxui3.conf")).read()
+            sx = ibx[0]["settings"]["server"]
+            jc = 5 if result else 7
+            check("3x-ui восстановление: %s на обеих сторонах" % ("откат" if result else "закрепление"),
+                  p_.returncode == result and sx.get("jc") == jc and ("Jc = %d" % jc) in cx
+                  and not os.path.exists(os.path.join(dd, "xui-recovery.json")), p_.stdout + p_.stderr)
+        os.remove(verifier)
         a.post("/api/xui/remove", {"name": "awgxui3", "current": "Test-pass-123"})
         n0 = len(fx.inbounds)
         open(os.path.join(dd, "awgbad.conf"), "w").write("занято")

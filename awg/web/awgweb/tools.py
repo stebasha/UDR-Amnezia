@@ -111,7 +111,8 @@ def api_tune_get(h, q):
     xm = xui_map_safe()
     tl = [{"name": t, "active": t in act, "server": t in vt, "xui": t in xm} for t in tunnels(env()) if not is_xray(t)]
     return {"running": tune_running(), "log": read_file(TUNE_LOG)[-20000:], "head": head, "rows": rows, "best": best,
-            "tunnels": tl, "auto": env().get("AUTO_TUNE") == "yes", "bot": svc_active("awg-bot")}
+            "tunnels": tl, "auto": env().get("AUTO_TUNE") == "yes",
+            "recovery": env().get("AUTO_TUNE_RECOVERY") == "yes", "bot": svc_active("awg-bot")}
 
 
 def api_tune_run(h, d):
@@ -367,6 +368,51 @@ def autotune_state():
     except ValueError:
         st = {}
     return st if isinstance(st, dict) else {}
+
+
+RECOVERY_F = os.path.join(DD, "recovery.json")
+
+
+def recovery_tick():
+    """Запуск ограниченной попытки для действительно недоступного неактивного AmneziaWG."""
+    e, st, t0 = env(), state(), now()
+    upd = st.get("UPDATED", "")
+    if (e.get("AUTO_TUNE_RECOVERY") != "yes" or os.path.exists(SIM_F) or not upd.isdigit()
+            or not 0 <= t0 - int(upd) <= 60):
+        return
+    try:
+        rec = json.loads(read_file(RECOVERY_F, "{}"))
+    except ValueError:
+        rec = {}
+    if not isinstance(rec, dict):
+        rec = {}
+    bad = rec.get("bad", {}) if isinstance(rec.get("seen"), int) and 0 <= t0 - rec["seen"] <= 150 else {}
+    last = rec.get("last", {})
+    active = active_tunnels()
+    eligible = [t for t in tunnels(e) if t not in active and not is_xray(t)]
+    lost = {t for t in eligible if hs_age(t) not in range(181) or st.get("LOSS_" + t) == "100"}
+    offline = {t: bad.get(t, t0) for t in eligible if t in lost}
+    for t, since in sorted(offline.items(), key=lambda item: item[1]):
+        if t0 - since < 900 or t0 - last.get(t, 0) < 86400:
+            continue
+        if tune_running() or vps_job_running():
+            break
+        rc, output = run(["systemd-run", "--unit=awg-tune", "--collect", "--quiet",
+                          "--setenv=DD=" + DD, "--setenv=STATEF=" + STATEF, "--setenv=AWG_RUN=" + RUN,
+                          "-p", "StandardOutput=append:" + TUNE_LOG, "-p", "StandardError=append:" + TUNE_LOG,
+                          os.path.join(DD, "obfs-tune.sh"), "recover", t], timeout=20)
+        if rc == 0:
+            last[t] = t0
+            ev_add("tune", "восстановление %s: запущено" % t)
+        else:
+            # Не занимать очередь постоянно, если служба не запускается.
+            last[t] = t0 - 86400 + 900
+            ev_add("tune", "восстановление %s: не запущено (%s)" % (t, output.strip()[:160]))
+        break
+    updated = {"bad": offline, "last": last}
+    if offline or bad or rec.get("last") != last:
+        updated["seen"] = t0
+        write_secure(RECOVERY_F, json.dumps(updated), 0o600)
 
 
 def autotune_tick():

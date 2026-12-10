@@ -45,7 +45,7 @@
           el('div', { class: 'field' }, el('label', null, T('Новых наборов')), cnt, el('span', { class: 'hint' }, T('1–12; первым меряется текущий')))),
         el('label', { class: 'row' }, act, T('Разрешить на активном канале (трафик устройств на время подбора пойдёт с перерывами)')),
         el('div', { class: 'row' }, go),
-        autoRow(r),
+        autoRow(r), recoveryRow(r),
         r.rows.length ? el('div', null, el('div', { class: 'small muted' }, T('Последний подбор: ') + r.head.tunnel + ' · ' + (r.head.mode === 'server' ? T('роутер и VPS') : r.head.mode === 'xui' ? T('роутер и 3x-ui') : T('только роутер')) + ' · ' + fmtTime(r.head.ts, true)),
           el('div', { class: 'tbl-wrap' }, el('table', { class: 'tbl' }, el('thead', null, el('tr', null, el('th', null, T('Набор')), el('th', null, T('Связь')),
             el('th', null, T('Потери · задержка · скорость')), el('th', null, T('Оценка')), el('th', null, T('Параметры')), el('th', null, ''))), el('tbody', null, rows)))) : null,
@@ -61,6 +61,23 @@
         el('div', { class: 'txt' }, el('b', null, T('Подбирать самому при деградации')),
           el('span', null, T('Неактивный канал 15 минут без handshake или с потерями выше порога — роутер сам подбирает «только роутер» (не чаще раза в сутки на канал) и присылает в Telegram лучший набор с кнопкой «Применить». Активный канал не трогается.')),
           r.auto && !r.bot ? el('span', { class: 'badge warn' }, T('нужен Telegram-бот (служба awg-bot)')) : null),
+        el('div', { class: 'ctl auto' }, el('label', { class: 'switch' }, cb, el('span', { class: 'knob' }))));
+    }
+    function recoveryRow(r) {
+      const cb = el('input', { type: 'checkbox', checked: r.recovery, 'aria-label': T('Автоматическое восстановление AmneziaWG') });
+      cb.addEventListener('change', async () => {
+        cb.disabled = true;
+        try {
+          const result = await api('/api/settings', { values: { AUTO_TUNE_RECOVERY: cb.checked ? 'yes' : 'no' } });
+          if (!result.ok) throw new Error(result.msg);
+          ok(T('Сохранено'));
+        } catch (e) { cb.checked = !cb.checked; err(e); }
+        finally { cb.disabled = false; }
+      });
+      return el('div', { class: 'setting' },
+        el('div', { class: 'txt' }, el('b', null, T('Автоматическое восстановление AmneziaWG')),
+          el('span', null, T('После 15 минут сбоя сначала переподключает неактивный туннель. Затем пробует до пяти наборов и сохраняет набор после двух проверок связи. На своём VPS или в 3x-ui меняет обе стороны, если подключение выделено роутеру и есть отдельный доступ к серверу.')),
+          el('span', null, T('До одной попытки в сутки на туннель. Ход восстановления — в журнале подбора и в событиях.'))),
         el('div', { class: 'ctl auto' }, el('label', { class: 'switch' }, cb, el('span', { class: 'knob' }))));
     }
     async function follow() {
