@@ -235,6 +235,13 @@ textarea.input.tall { min-height: 340px; }
 .tbl tr:last-child td { border-bottom: 0; }
 .tbl td.r, .tbl th.r { text-align: right; }
 .tbl-wrap { overflow-x: auto; }
+.device-route-tools > * { width: auto; max-width: 100%; }
+.device-routes th[scope=row] { text-align: left; text-transform: none; letter-spacing: normal; color: var(--text); white-space: normal; }
+.device-mac { display: block; margin-top: 3px; white-space: nowrap; }
+.device-routes select { min-width: 10rem; }
+.advanced-routing > summary { cursor: pointer; font-size: 15px; font-weight: 700; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+.advanced-routing-body { margin-top: 12px; }
+.chart-wrap.quality { height: 150px; }
 .ev { display: flex; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line2); align-items: flex-start; font-size: 13px; }
 .ev:last-child { border-bottom: 0; }
 .ev .when { color: var(--muted); font-size: 12px; white-space: nowrap; width: 92px; flex: none; padding-top: 1px; }

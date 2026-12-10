@@ -159,6 +159,10 @@ CHECK_MAX_AGE=${CHECK_MAX_AGE:-60}       # но настоящая провер�
 # средства bash там, где можно: время — printf %(%s)T, интерфейс — /sys/class/net, сравнения — шаблоны.
 epoch(){ printf -v "$1" '%(%s)T' -1; }
 link_up(){ [ -e "$SYSNET/$1" ]; }
+recovering(){
+  local lock="$RUNDIR/awg-recovery-$1.lock"
+  [ -f "$lock" ] && ! flock -n "$lock" true
+}
 
 log(){
   local m; m="$(date '+%F %T') $RT$*"
@@ -173,6 +177,7 @@ ev(){ local t; epoch t; echo "$t|$1|$RT$2" >> "$EVF"; if [ "$(wc -l < "$EVF")" -
 declare -A RXL CHKT
 check(){
   [ "$1" = "$MAIN" ] && [ -e "$SIM" ] && return 1
+  recovering "$1" && return 1
   local t c rx now
   # из туннеля за проход пришло ≥ CHECK_RX_MIN байт (это не keepalive: тот ~100 байт) — сервер отвечает, канал жив;
   # без такого трафика или раз в CHECK_MAX_AGE — настоящая проверка HTTPS. Падение канала обрывает трафик —
@@ -338,6 +343,7 @@ ensure_tunnels(){
   local i now; epoch now
   for i in "${TUNS[@]}"; do
     link_up "$i" && continue
+    recovering "$i" && continue
     [ "${NEXT_TRY[$i]:-0}" -gt "$now" ] && continue
     NEXT_TRY[$i]=$((now + 30))
     log "$i отсутствует, поднимаю"

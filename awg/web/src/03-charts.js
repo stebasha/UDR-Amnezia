@@ -53,7 +53,10 @@
         c.globalAlpha = 0.12; c.fillStyle = col; c.fill(); c.globalAlpha = 1;
       }
       c.beginPath();
-      s.points.forEach((p, i) => (i ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))));
+      s.points.forEach((p, i) => {
+        if (i && (!opts.maxGap || p[0] - s.points[i - 1][0] <= opts.maxGap)) c.lineTo(X(p[0]), Y(p[1]));
+        else c.moveTo(X(p[0]), Y(p[1]));
+      });
       c.strokeStyle = col; c.lineWidth = 1.8; c.setLineDash(s.dash ? [5, 4] : []); c.stroke(); c.setLineDash([]);
     }
     cv.onmousemove = (e) => {
@@ -64,9 +67,9 @@
       for (const s of series) {
         let best = null;
         for (const p of s.points) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
-        if (best) rows.push([s, best]);
+        if (best && (!opts.maxGap || Math.abs(best[0] - t) <= opts.maxGap / 2)) rows.push([s, best]);
       }
-      if (!rows.length) return;
+      if (!rows.length) { if (tip) tip.remove(); tip = null; return; }
       if (!tip) { tip = el('div', { class: 'chart-tip' }); wrap.appendChild(tip); }
       replace(tip, el('div', { class: 'muted' }, fmtTime(rows[0][1][0], true)),
         rows.map(([s, p]) => el('div', null, s.name + ': ', el('b', null, F(p[1])))));
@@ -139,11 +142,11 @@
         (t.active ? T('активен') : STATUS[t.status][1].toLowerCase()) + (t.handshake >= 0 ? ' · ' + (t.handshake < 90 ? t.handshake + T(' с') : Math.round(t.handshake / 60) + T(' мин')) : ''),
         '', t.active ? 'ok' : st === 'ok' ? 'idle' : st));
     });
-    nodes.appendChild(node(xI, cy, 116, 56, 'globe', T('Интернет'), ov.wan.if || 'WAN', '', ov.active ? 'ok' : 'crit'));
+    nodes.appendChild(node(xI, cy, 116, 56, 'globe', T('Интернет'), ov.wan.if || 'WAN', '', ov.active ? 'ok' : ov.wan_fallback ? 'warn' : 'idle'));
     // прямой WAN (без PBR)
     const yb = H - 22;
-    links.appendChild(sv('path', { d: 'M' + xR + ' ' + (cy + 31) + ' L' + xR + ' ' + yb + ' L' + xI + ' ' + yb + ' L' + xI + ' ' + (cy + 28), class: 'link idle' }));
-    nodes.appendChild(sv('text', { x: (xR + xI) / 2, y: yb - 6, class: 'm', 'text-anchor': 'middle' }, T('напрямую через ') + (ov.wan.if || 'WAN') + T(' — устройства вне PBR')));
+    links.appendChild(sv('path', { d: 'M' + xR + ' ' + (cy + 31) + ' L' + xR + ' ' + yb + ' L' + xI + ' ' + yb + ' L' + xI + ' ' + (cy + 28), class: 'link ' + (ov.wan_fallback ? 'warn' : 'idle') }));
+    nodes.appendChild(sv('text', { x: (xR + xI) / 2, y: yb - 6, class: 'm', 'text-anchor': 'middle' }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')));
     s.appendChild(links); s.appendChild(nodes);
     return s;
   }

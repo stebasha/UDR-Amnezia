@@ -10,6 +10,7 @@
 #        --active — разрешить подбор на активном канале (иначе только на резервном: рабочий трафик не трогается)
 #   obfs-tune.sh apply НОМЕР     поставить набор НОМЕР из последнего подбора (с проверкой handshake и откатом)
 #   obfs-tune.sh show            результаты последнего подбора (tune.tsv)
+#   obfs-tune.sh recover ТУННЕЛЬ — восстановление неактивного канала; оставить первый устойчивый набор.
 # Каждый набор: применить → handshake → интернет → потери и задержка → скорость (5 МБ) → оценка. В конце подбора
 # туннель возвращается на исходный набор: ничего не меняется, пока вы сами не выберете «Применить».
 export LC_ALL=C.UTF-8
@@ -36,7 +37,7 @@ set_params(){  # set_params КОНФИГ "K=V K=V…" — заменить (ил
                         sec = tolower($0); gsub(/[[:space:]]/, "", sec); print; next }
     sec == "[interface]" { k = $0; sub(/=.*/, "", k); gsub(/[ \t\r]/, "", k); if (k in m) { print k " = " m[k]; done[k] = 1; next } }
     { print }
-    END { if (sec == "[interface]") for (i = 1; i <= n; i++) if (!(ord[i] in done)) print ord[i] " = " m[ord[i]] }' "$1" > "$1.new" && cat "$1.new" > "$1" && rm -f "$1.new"
+    END { if (sec == "[interface]") for (i = 1; i <= n; i++) if (!(ord[i] in done)) print ord[i] " = " m[ord[i]] }' "$1" > "$1.new" && mv -f "$1.new" "$1"
 }
 hs_age(){ local ts; ts=$("$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 up_tun(){
@@ -131,7 +132,8 @@ gen_xui(){  # для 3x-ui (AWG 2.0/3.1): Jc…S2 как у своего VPS, H1
   out=$j
   for i in 0 1 2 3; do
     a=${hs[$i]}; nx=${hs[$((i + 1))]:-2147483000}; w=$(shuf -i 1000-200000 -n 1)
-    b=$((a + w)); [ "$b" -ge "$nx" ] && b=$((nx - 1)); [ "$b" -le "$a" ] && b=$((a + 1))
+    b=$((a + w)); [ "$b" -ge "$nx" ] && b=$((nx - 1))
+    if [ "$b" -eq "$a" ]; then out="$out H$((i + 1))=$a"; continue; fi
     out="$out H$((i + 1))=$a-$b"
   done
   echo "$out"
@@ -149,12 +151,12 @@ vps_of(){  # свой VPS, сервер (awg-server) которого держи
   return 1
 }
 apply_xui(){  # apply_xui ТУННЕЛЬ "K=V…" [--trial] — 3x-ui и роутер, с откатом обеих сторон (panel.py xui-obfs)
-  python3 "$DD/web/panel.py" xui-obfs "$1" "$2" ${3:+"$3"} 2>&1 | sed 's/^/    │ /'; return "${PIPESTATUS[0]}"
+  python3 "$DD/web/panel.py" xui-obfs "$1" "$2" "${@:3}" 2>&1 | sed 's/^/    │ /'; return "${PIPESTATUS[0]}"
 }
 apply_server(){  # apply_server ТУННЕЛЬ VPS "K=V…" — согласованно, с откатом внутри vps.sh
   local f; f=$(mktemp "$DD/.tune.XXXXXX")
   echo "$3" | tr ' ' '\n' | sed 's/=/ = /' > "$f"
-  VPS_QUIET=1 VPS_NO_KEEP=1 "$DD/vps.sh" --vps "$2" obfs "$1" --file "$f" 2>&1 | sed 's/^/    │ /'; local rc=${PIPESTATUS[0]}
+  VPS_QUIET=1 VPS_NO_KEEP=1 "$DD/vps.sh" --vps "$2" obfs "$1" --file "$f" "${@:4}" 2>&1 | sed 's/^/    │ /'; local rc=${PIPESTATUS[0]}
   rm -f "$f"; return "$rc"
 }
 try_client(){  # try_client "K=V…" — поставить набор на роутере и замерить; без handshake — ещё одна попытка (потери случаются)
@@ -166,6 +168,67 @@ row(){ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$M_OK" "$M_HS" "$M_LOSS" 
 
 cmd=${1:-help}; shift
 case "$cmd" in
+  verify)
+    [[ ${1:-} =~ ^awg[a-z0-9]{1,10}$ && ${2:-} =~ ^[0-9]+$ ]] || exit 2
+    TUNE_SPEED=no measure "$1" "$2"
+    [ "$M_OK" = 1 ] && [ "$M_LOSS" -le 15 ] || exit 1
+    sleep "${TUNE_STABILITY_PAUSE:-15}"
+    TUNE_SPEED=no measure "$1" "$2"
+    [ "$M_OK" = 1 ] && [ "$M_LOSS" -le 15 ]; exit $?;;
+  recover)
+    T=${1:-}; MODE=client
+    [[ $T =~ ^awg[a-z0-9]{1,10}$ ]] || die "неверное имя туннеля"
+    case " $MAIN $BACKUP $TUNNELS_EXTRA " in *" $T "*) ;; *) die "туннеля $T нет в наборе";; esac
+    exec 8>"${AWG_RUN:-/run}/awg-tune.lock"; flock -n 8 || die "подбор уже идёт"
+    exec 7>"${AWG_RUN:-/run}/awg-recovery-$T.lock"; flock -n 7 || die "$T уже восстанавливается"
+    is_active "$T" && die "$T уже активен"
+    mode=$(python3 "$DD/web/panel.py" recovery-mode "$T") || die "восстановление доступно только для AmneziaWG"
+    CF=$DD/$("$DD/up.sh" --conf-of "$T"); [ -f "$CF" ] || die "нет конфига $T"
+    # Сначала пробуем штатный конфиг после пересоздания — часто хватает переподключения.
+    t0=$(date +%s)
+    up_tun "$T" || die "не удалось пересоздать $T"
+    TUNE_SPEED=no measure "$T" "$t0"
+    if [ "$M_OK" = 1 ]; then event "восстановление $T: текущий набор снова работает"; exit 0; fi
+    case "$mode" in
+      xui) MODE=xui;;
+      other) if VID=$(vps_of "$T"); then MODE=server; fi;;
+      *) die "не удалось определить сервер $T";;
+    esac
+    export AWG_RECOVERY_TARGET="$T"
+    AWG_RECOVERY_IFACE=$(sed -n 's/^ACTIVE=//p' "$STATEB" 2>/dev/null | head -n1)
+    if [ "$AWG_RECOVERY_IFACE" = "$T" ]; then die "$T стал активен"; fi
+    export AWG_RECOVERY_IFACE
+    event "восстановление $T: проверяю наборы ($MODE)"
+    if [ "$MODE" = client ]; then
+      pre=$(mktemp "$DD/.recover-$T.XXXXXX") || exit 1
+      cp -p "$CF" "$pre" || { rm -f "$pre"; exit 1; }
+      rollback_client(){
+        if [ -f "$pre" ]; then
+          if mv -f "$pre" "$CF"; then up_tun "$T"; else event "восстановление $T: откат не подтверждён ($pre)"; fi
+        fi
+      }
+      trap rollback_client EXIT
+      trap 'exit 1' INT TERM
+    fi
+    for i in 1 2 3 4 5; do
+      is_active "$T" && die "$T стал активен"
+      case "$MODE" in
+        xui) apply_xui "$T" "$(gen_xui)" --recover; rc=$?;;
+        server) apply_server "$T" "$VID" "$(gen_server)" --recover; rc=$?;;
+        client)
+          t0=$(date +%s)
+          set_params "$CF" "$(gen_client "$i")" && up_tun "$T" && "$0" verify "$T" "$t0"; rc=$?;;
+      esac
+      if [ "$rc" = 0 ]; then
+        if [ "$MODE" = client ]; then rm -f "$pre"; trap - EXIT INT TERM; fi
+        event "восстановление $T: набор №$i подтверждён и сохранён ($MODE)"
+        say "✔ $T: устойчивый набор №$i сохранён"
+        exit 0
+      fi
+      if [ "$rc" != 1 ]; then event "восстановление $T: операция остановлена, проверьте журнал ($MODE)"; exit "$rc"; fi
+    done
+    event "восстановление $T: устойчивый набор не найден ($MODE)"
+    exit 1;;
   run)
     T=${1:-}; MODE=${2:-client}; N=${3:-5}; ACT=${4:-}
     [[ $T =~ ^awg[a-z0-9]{1,10}$ ]] || die "имя туннеля: например awgbackup"
@@ -237,6 +300,7 @@ case "$cmd" in
     else say "✘ ни один набор не заработал"; event "подбор обфускации $T: ни один набор не заработал"; fi
     exit 0;;
   apply)
+    exec 8>"${AWG_RUN:-/run}/awg-tune.lock"; command -v flock >/dev/null && { flock -n 8 || die "подбор уже идёт"; }
     n=${1:-}; [[ $n =~ ^[0-9]+$ ]] || die "номер набора из последнего подбора"
     [ -s "$RES" ] || die "подбора ещё не было"
     IFS=$'\t' read -r _ T MODE _ VID < <(head -n1 "$RES" | sed 's/^# //; s/^/x\t/')

@@ -154,38 +154,63 @@ gen_obf(){  # как awg-server-setup.sh: Jc 4–8, Jmin 40–80, Jmax боль�
 
 # согласованная смена: VPS (vps-rotate.sh) → роутер → проверка → при неудаче откат обеих сторон
 coordinated(){  # coordinated ОПИСАНИЕ ПЕРЕМЕННЫЕ_ДЛЯ_VPS ФУНКЦИЯ_ДЛЯ_РОУТЕРА
-  local what=$1 renv=$2 apply=$3 pre out bk sp
-  pre="$CF.pre-vps-$(date +%s)"; cp -p "$CF" "$pre"
+  local what=$1 renv=$2 apply=$3 pre out bk sp start remote_rc
+  local change_lock
+  exec {change_lock}>"$DD/.vps-change.lock" || return 2
+  if ! flock -n "$change_lock"; then exec {change_lock}>&-; say "✘ другая операция на VPS"; return 2; fi
+  if [ -n "${RECOVERY_UNIT:-}" ]; then renv="$renv ONLY_PEER=$RECOVERY_PEER ROLLBACK_UNIT=$RECOVERY_UNIT"; fi
+  pre=$(mktemp "$CF.pre-vps-$(date +%s).XXXXXX") || exit 2
+  cp -p "$CF" "$pre" || exit 2
   say "· копия конфига роутера: $pre"
   vput "$SRV/vps-rotate.sh" || die "не удалось передать vps-rotate.sh на VPS"
   [ -n "${OBFL:-}" ] && { vput "$OBFL" || die "не удалось передать параметры на VPS"; }
   out=$(vrun "$renv bash /root/vps-rotate.sh" 2>&1)
-  if echo "$out" | grep -q '^ERROR' || ! echo "$out" | grep -q '^BACKUP_FILE='; then
+  remote_rc=$?
+  if [ "$remote_rc" != 0 ] || echo "$out" | grep -q '^ERROR' || ! echo "$out" | grep -q '^BACKUP_FILE='; then
+    if [ -n "${RECOVERY_UNIT:-}" ]; then say "✘ VPS: $out"; return 2; fi
     vrun 'rm -f /root/vps-rotate.sh /root/awg-obf.txt' >/dev/null 2>&1; rm -f "$pre"
     die "VPS: $(echo "$out" | grep '^ERROR' | head -n1 | sed 's/^ERROR //')${out:+ }$(echo "$out" | grep -v '^ERROR' | tail -n1); ничего не изменено"
   fi
   bk=$(echo "$out" | sed -n 's/^BACKUP_FILE=//p'); sp=$(echo "$out" | sed -n 's/^NEW_SERVER_PUB=//p')
+  [[ $bk =~ ^/[A-Za-z0-9._/-]+$ ]] || { say "✘ VPS: неожиданный путь резервной копии"; return 2; }
   say "· VPS: изменено, сервер перезапущен (копия $bk)"
   # VPS уже на новых значениях: прерывание (остановка задачи, срок, Ctrl+C) до конца проверки возвращает обе стороны,
   # иначе роутер и сервер остались бы с разными ключами или параметрами и туннель не поднялся бы
-  trap 'trap - INT TERM; say "✘ прервано: возвращаю обе стороны"; cp -p "$pre" "$CF"; vrun "ROLLBACK=$bk bash /root/vps-rotate.sh" >/dev/null 2>&1; up_tun "$T"; vrun "rm -f /root/vps-rotate.sh /root/awg-obf.txt" >/dev/null 2>&1; exit 1' INT TERM
-  "$apply" "$sp"
+  rollback_change(){
+    cp -p "$pre" "$CF"
+    up_tun "$T"
+    out=$(vrun "ROLLBACK=$bk bash /root/vps-rotate.sh" 2>&1)
+    if ! grep -qx ROLLED_BACK <<< "$out"; then
+      say "· VPS: откат не подтвердился: $(echo "$out" | tail -n1)"
+      return 2
+    fi
+    if [ -n "${RECOVERY_UNIT:-}" ]; then
+      vrun "systemctl stop '$RECOVERY_UNIT.timer'" >/dev/null 2>&1 || return 2
+    fi
+    vrun 'rm -f /root/vps-rotate.sh /root/awg-obf.txt' >/dev/null 2>&1
+    say "· VPS: возвращена копия $bk"
+  }
+  trap 'trap - INT TERM; say "✘ прервано: возвращаю обе стороны"; rollback_change && exit 1; exit 2' INT TERM
+  start=$(date +%s)
   say "· роутер: конфиг $T обновлён, туннель пересоздан; жду handshake (до ${VPS_WAIT} с)…"
-  up_tun "$T"
-  if wait_hs "$T"; then
+  if "$apply" "$sp" && up_tun "$T" && {
+    if [ -n "${RECOVERY_UNIT:-}" ]; then
+      "$DD/obfs-tune.sh" verify "$T" "$start" &&
+        vrun "systemctl stop '$RECOVERY_UNIT.timer' && rm -f '$bk.rollback.sh'" >/dev/null 2>&1
+    else wait_hs "$T"; fi
+  }; then
     say "✔ $what: туннель $T работает (handshake есть, интернет через него открывается)"
     vrun 'rm -f /root/vps-rotate.sh /root/awg-obf.txt' >/dev/null 2>&1
-    if [ -n "${VPS_NO_KEEP:-}" ]; then rm -f "$pre"; [[ $bk =~ ^/[A-Za-z0-9._/-]+$ ]] && vrun "rm -f '$bk'" >/dev/null 2>&1   # автоподбор (#33): копии не копятся
+    if [ -n "${VPS_NO_KEEP:-}" ] && [ -z "${RECOVERY_UNIT:-}" ]; then rm -f "$pre"; vrun "rm -f '$bk'" >/dev/null 2>&1   # автоподбор (#33): копии не копятся
     else say "  прежний конфиг роутера: $pre (со старым ключом — удалите: shred -u $pre); на VPS: $bk"; fi
     [ -z "${VPS_QUIET:-}" ] && { event "$what: $T — готово"; notify "🔑 $what · $(hostname): туннель $T работает на новых значениях"; }
     trap - INT TERM; return 0
   fi
-  trap - INT TERM
   say "✘ $what: туннель $T не заработал — откатываю обе стороны"
-  cp -p "$pre" "$CF"
-  out=$(vrun "ROLLBACK=$bk bash /root/vps-rotate.sh" 2>&1); echo "$out" | grep -q ROLLED_BACK && say "· VPS: возвращена копия $bk" || say "· VPS: откат не подтвердился: $(echo "$out" | tail -n1)"
-  up_tun "$T"
-  vrun 'rm -f /root/vps-rotate.sh /root/awg-obf.txt' >/dev/null 2>&1
+  rollback_change; local rolled=$?
+  trap - INT TERM
+  [ "$rolled" = 0 ] || return 2
+  if [ -n "${RECOVERY_UNIT:-}" ]; then rm -f "$pre"; return 1; fi
   if wait_hs "$T"; then say "· откат выполнен: $T работает на прежних значениях"; else say "· после отката $T не отвечает: смотрите «Диагностика» и awgctl selftest"; fi
   [ -n "${VPS_NO_KEEP:-}" ] && rm -f "$pre"
   [ -z "${VPS_QUIET:-}" ] && { event "$what: $T — не заработало, откат"; notify "⚠️ $what · $(hostname): туннель $T не заработал, выполнен откат"; }
@@ -388,8 +413,17 @@ case "$cmd" in
     unset NK; exit $rc;;
   obfs)   # obfs [ТУННЕЛЬ] [--file ФАЙЛ] — новые случайные параметры или заданные (автоподбор #33)
     tn=""; of=""
-    while [ $# -gt 0 ]; do case "$1" in --file) of=${2:-}; shift 2 || shift;; *) tn=$1; shift;; esac; done
+    recover=no
+    while [ $# -gt 0 ]; do case "$1" in --file) of=${2:-}; shift 2 || shift;; --recover) recover=yes; shift;; *) tn=$1; shift;; esac; done
     valid; need_script vps-rotate.sh; pick "$tn"
+    if [ "$recover" = yes ]; then
+      if [ "${VPS_VIA_VPN:-no}" = yes ] && [ -z "${AWG_RECOVERY_IFACE:-}" ]; then
+        say "✘ для SSH через VPN нужен отдельный активный канал"; exit 2
+      fi
+      RECOVERY_PEER=$(conf_get "$CF" PrivateKey | "$DD/awg" pubkey)
+      [[ $RECOVERY_PEER =~ ^[A-Za-z0-9+/]{43}=$ ]] || { say "✘ не удалось определить ключ клиента"; exit 2; }
+      RECOVERY_UNIT="awg-obfs-rollback-$(date +%s)-$$"
+    fi
     for k in Jc Jmin Jmax S1 S2 H1 H2 H3 H4; do
       v=$(conf_get "$CF" "$k" | tr -d ' \r'); [[ $v =~ ^[0-9]+$ ]] || die "в $CF нет числового $k (AWG 2.0 с диапазонами H — меняйте вручную)"
     done

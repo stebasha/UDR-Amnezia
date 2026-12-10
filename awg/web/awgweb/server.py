@@ -405,6 +405,7 @@ def serve():
         else:
             sys.stderr.write("нет сертификата и openssl: панель работает по HTTP (только в LAN)\n")
     SAMPLER.start()
+    threading.Thread(target=recovery_monitor, daemon=True).start()
 
     def stop(*_):
         SAMPLER.save()
@@ -413,6 +414,24 @@ def serve():
     signal.signal(signal.SIGINT, stop)
     print("awg-web %s: %s://%s:%d/ (пользователей: %d)" % (VERSION, "https" if httpd.tls else "http", bind, port, len(load_users())), flush=True)
     httpd.serve_forever()
+
+
+def recovery_monitor():
+    while True:
+        time.sleep(60)
+        try:
+            if os.path.exists(XUI_RECOVERY_F):
+                with open(os.path.join(RUN, "awg-tune.lock"), "a") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    if os.path.exists(XUI_RECOVERY_F):
+                        xui_recovery_rollback()
+                        ev_add("tune", "отложенный откат 3x-ui завершён")
+            recovery_tick()
+        except (ValueError, KeyError, OSError, TunnelBusy) as exc:
+            print("Восстановление туннеля: %s" % exc, file=sys.stderr, flush=True)
 
 
 def cli():
@@ -498,6 +517,15 @@ def cli():
         if msgs:
             audit("cli", "127.0.0.1", "vless-refresh", msgs)
         return
+    if cmd == "recovery-mode" and len(a) == 2:
+        name = a[1]
+        if name not in tunnels(env()) or is_xray(name):
+            sys.exit(2)
+        if name in xui_map():
+            print("xui")
+        else:
+            print("other")
+        return
     if cmd in ("xui-obfs", "xui-obfs-check") and len(a) > 1:   # для obfs-tune.sh, режим xui (#37)
         try:
             if cmd == "xui-obfs-check":
@@ -506,8 +534,14 @@ def cli():
                 return
             if len(a) < 3:
                 sys.exit("использование: panel.py xui-obfs ТУННЕЛЬ \"Jc=… H4=…\" [--trial]")
-            ok, msg = xui_obfs_set(a[1], a[2], trial="--trial" in a)
-        except ValueError as ex:
+            if "--recover" in a:
+                def stop_recovery(*_):
+                    raise ValueError("восстановление прервано")
+                signal.signal(signal.SIGTERM, stop_recovery)
+                ok, msg = xui_obfs_recover(a[1], a[2])
+            else:
+                ok, msg = xui_obfs_set(a[1], a[2], trial="--trial" in a)
+        except (ValueError, OSError, TunnelBusy) as ex:
             print("ОШИБКА: %s" % ex)
             sys.exit(2)
         audit("cli", "127.0.0.1", "xui-obfs", {"tunnel": a[1], "params": a[2], "ok": ok, "trial": "--trial" in a})

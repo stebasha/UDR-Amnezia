@@ -1205,6 +1205,10 @@ CHECK_MAX_AGE=${CHECK_MAX_AGE:-60}       # но настоящая провер�
 <span class="c"># средства bash там, где можно: время — printf %(%s)T, интерфейс — /sys/class/net, сравнения — шаблоны.</span>
 epoch(){ printf -v "$1" '%(%s)T' -1; }
 link_up(){ [ -e "$SYSNET/$1" ]; }
+recovering(){
+  local lock="$RUNDIR/awg-recovery-$1.lock"
+  [ -f "$lock" ] &amp;&amp; ! flock -n "$lock" true
+}
 
 log(){
   local m; m="$(date '+%F %T') $RT$*"
@@ -1219,6 +1223,7 @@ ev(){ local t; epoch t; echo "$t|$1|$RT$2" &gt;&gt; "$EVF"; if [ "$(wc -l &lt; "
 declare -A RXL CHKT
 check(){
   [ "$1" = "$MAIN" ] &amp;&amp; [ -e "$SIM" ] &amp;&amp; return 1
+  recovering "$1" &amp;&amp; return 1
   local t c rx now
 <span class="c">  # из туннеля за проход пришло ≥ CHECK_RX_MIN байт (это не keepalive: тот ~100 байт) — сервер отвечает, канал жив;</span>
 <span class="c">  # без такого трафика или раз в CHECK_MAX_AGE — настоящая проверка HTTPS. Падение канала обрывает трафик —</span>
@@ -1384,6 +1389,7 @@ ensure_tunnels(){
   local i now; epoch now
   for i in "${TUNS[@]}"; do
     link_up "$i" &amp;&amp; continue
+    recovering "$i" &amp;&amp; continue
     [ "${NEXT_TRY[$i]:-0}" -gt "$now" ] &amp;&amp; continue
     NEXT_TRY[$i]=$((now + 30))
     log "$i отсутствует, поднимаю"
@@ -1852,7 +1858,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 810 строк">Показать целиком · 810 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 816 строк">Показать целиком · 816 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR

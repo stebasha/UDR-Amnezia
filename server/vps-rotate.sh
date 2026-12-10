@@ -9,17 +9,30 @@
 CONF=${CONF:-/etc/amnezia/server.conf}
 SVC=${SVC:-awg-server}
 OBFK="Jc Jmin Jmax S1 S2 H1 H2 H3 H4"
+umask 077
+exec 9>"$CONF.rotate.lock"
+flock -w 20 9 || { echo "ERROR сервер занят другой сменой параметров"; exit 1; }
 if [ -n "$ROLLBACK" ]; then
   [ -f "$ROLLBACK" ] || { echo "ERROR нет файла $ROLLBACK"; exit 1; }
+  if [ -n "$MATCH_SHA" ]; then
+    [[ $(sha256sum < "$CONF") == "$MATCH_SHA" ]] || exit 0
+  fi
   cp -p "$ROLLBACK" "$CONF" && systemctl restart "$SVC" && echo "ROLLED_BACK"; exit $?
 fi
 [ -n "$NEW_CLIENT_PUB" ] || [ -n "$OBF_FILE" ] || { echo "ERROR задайте NEW_CLIENT_PUB и CLIENT_ADDR и/или OBF_FILE"; exit 1; }
 [ -f "$CONF" ] || { echo "ERROR нет $CONF"; exit 1; }
 command -v awg >/dev/null || { echo "ERROR нет команды awg"; exit 1; }
-umask 077
-BK="$CONF.pre-rotate-$(date +%s)"
-cp -p "$CONF" "$BK"
-cp -p "$CONF" "$CONF.new"
+if [ -n "$ONLY_PEER" ]; then
+  awk -v peer="$ONLY_PEER" '
+    /^[[:space:]]*\[/ { section=tolower($0); gsub(/[[:space:]]/, "", section); if (section=="[peer]") peers++ }
+    section=="[peer]" && /^[[:space:]]*PublicKey[[:space:]]*=/ {
+      sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); if ($0==peer) matched++
+    }
+    END { exit !(peers==1 && matched==1) }
+  ' "$CONF" || { echo "ERROR сервер обслуживает других клиентов или ключ роутера не совпадает"; exit 1; }
+fi
+BK=$(mktemp "$CONF.pre-rotate-$(date +%s).XXXXXX") || exit 1
+cp -p "$CONF" "$BK" && cp -p "$CONF" "$CONF.new" || exit 1
 
 if [ -n "$OBF_FILE" ]; then
   [ -f "$OBF_FILE" ] || { rm -f "$CONF.new"; echo "ERROR нет $OBF_FILE"; exit 1; }
@@ -52,6 +65,17 @@ if [ -n "$NEW_CLIENT_PUB" ]; then
   mv "$CONF.keys" "$CONF.new"
 fi
 
+if [ -n "$ROLLBACK_UNIT" ]; then
+  [[ $ROLLBACK_UNIT =~ ^awg-obfs-rollback-[0-9]+-[0-9]+$ && -n $ONLY_PEER ]] || exit 2
+  guard="$BK.rollback.sh"
+  cp "$0" "$guard" || exit 1
+  if ! systemd-run --quiet --collect --unit="$ROLLBACK_UNIT" --on-active=5min --timer-property=AccuracySec=1s \
+      /usr/bin/env "CONF=$CONF" "SVC=$SVC" "ROLLBACK=$BK" "MATCH_SHA=$(sha256sum < "$CONF.new")" /bin/bash "$guard"; then
+    rm -f "$guard" "$BK" "$CONF.new"
+    echo "ERROR не удалось запланировать аварийный откат на VPS"
+    exit 1
+  fi
+fi
 mv "$CONF.new" "$CONF"; chmod 600 "$CONF"
 systemctl restart "$SVC" || { echo "ERROR сервис не перезапустился"; cp -p "$BK" "$CONF"; systemctl restart "$SVC"; exit 4; }
 echo "BACKUP_FILE=$BK"
