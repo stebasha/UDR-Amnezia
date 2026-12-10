@@ -702,7 +702,7 @@ def _xui_router_text(name, ib, p, cl, f, server):
                       int(ib.get("port") or 0), str(cl.get("preSharedKey") or ""))
 
 
-def xui_obfs_set(name, params, trial=False, wait=None):
+def xui_obfs_set(name, params, trial=False, wait=None, restore_trial=False):
     """Поставить Jc…H4 согласованно: на сервере 3x-ui и на роутере; без handshake — вернуть обе стороны. → (ok, сообщение).
     trial — проба при подборе: без записи в историю конфигов."""
     if os.path.exists(XUI_RECOVERY_F):
@@ -734,6 +734,8 @@ def xui_obfs_set(name, params, trial=False, wait=None):
     _xui_push(p, ib, st, new_srv)
     t0 = time.time()
     rc, out = router(new_text)
+    if restore_trial and rc == 0:
+        return True, "3x-ui и роутер: исходный набор восстановлен"
     hs = -1
     while rc == 0 and time.time() - t0 < wait:
         time.sleep(2)

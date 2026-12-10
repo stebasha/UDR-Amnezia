@@ -831,6 +831,10 @@ def main():
                   p_.returncode == result and sx.get("jc") == jc and ("Jc = %d" % jc) in cx
                   and not os.path.exists(os.path.join(dd, "xui-recovery.json")), p_.stdout + p_.stderr)
         os.remove(verifier)
+        p_ = xo("xui-obfs", "awgxui3", P, "--trial", "--restore-trial")
+        check("3x-ui: исходный набор восстановлен даже при отсутствии handshake",
+              p_.returncode == 0 and ibx[0]["settings"]["server"].get("jc") == 5
+              and "Jc = 5" in open(os.path.join(dd, "awgxui3.conf")).read(), p_.stdout + p_.stderr)
         a.post("/api/xui/remove", {"name": "awgxui3", "current": "Test-pass-123"})
         n0 = len(fx.inbounds)
         open(os.path.join(dd, "awgbad.conf"), "w").write("занято")
@@ -960,9 +964,12 @@ def main():
                                                     "1\t1\t1\t0\t20\t10.0\t103\tJc=3 Jmin=10 Jmax=50\n2\t0\t-1\t100\t0\t0\t0\tJc=10 Jmin=100 Jmax=1000\n")
         s, j = a.get("/api/tune")
         check("подбор: результаты и лучший набор", s == 200 and j["best"] == 1 and len(j["rows"]) == 3 and j["head"]["tunnel"] == "awgbackup", j)
+        result_id = j["head"]["id"]
+        s, j = a.post("/api/tune/apply", {"n": 1, "result": "0" * 64, "current": "Test-pass-123"})
+        check("подбор: при устаревшем результате тот же номер не применяется", s == 409, j)
         s, j = a.post("/api/tune/apply", {"n": 2, "current": "Test-pass-123"})
         check("подбор: нерабочий набор не ставится", s == 400, j)
-        s, j = a.post("/api/tune/apply", {"n": 1, "current": "Test-pass-123"})
+        s, j = a.post("/api/tune/apply", {"n": 1, "result": result_id, "current": "Test-pass-123"})
         bk = open(os.path.join(dd, "backup.conf")).read()
         check("подбор: набор 1 поставлен через историю конфигов (Jc/Jmin/Jmax, ключи на месте)", s == 200 and j.get("ok") and "Jc = 3" in bk
               and "Jmin = 10" in bk and "Jmax = 50" in bk and "PrivateKey = aGVsbG8" in bk and "S1 = 15" in bk, (j, bk))
@@ -991,6 +998,12 @@ def main():
         srl = open(os.path.join(LAB, "systemd-run.log")).read()
         check("списки: обновление отдельной службой awg-lists", s == 200 and "--unit=awg-lists" in srl and "lists.sh update" in srl, (j, srl[-300:]))
         a.post("/api/settings", {"values": {"LISTS_MODE": "off"}})
+        s, j = a.post("/api/settings", {"values": {"EXTRA_SUBNETS_MODE": "policy"}})
+        _, policy_settings = a.get("/api/settings")
+        check("VPN-сервер: режим общих правил сохраняется", s == 200 and policy_settings["values"]["EXTRA_SUBNETS_MODE"] == "policy", j)
+        s, j = a.post("/api/settings", {"values": {"EXTRA_SUBNETS_MODE": "other"}})
+        check("VPN-сервер: неизвестный режим отклонён", s == 400, j)
+        a.post("/api/settings", {"values": {"EXTRA_SUBNETS_MODE": "all"}})
         # ---------- 1.7 (#39): перехват DNS устройств
         s, j = a.post("/api/settings", {"values": {"DNS_CLIENTS": "192.168.1.50 bad"}})
         check("DNS: неверный клиент отклонён", s == 400, j)

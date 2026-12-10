@@ -102,8 +102,8 @@
     loadSp().catch(() => {});
     api('/api/overview').then((ov) => {
       updateChrome(ov);
-      const opts = () => ov.tunnels.map((t) => el('option', { value: t.name }, t.label ? t.label + ' (' + t.name + ')' : t.name));
-      replace(mtuSel, opts());
+      const opts = (list = ov.tunnels) => list.map((t) => el('option', { value: t.name }, t.label ? t.label + ' (' + t.name + ')' : t.name));
+      replace(mtuSel, opts(ov.tunnels.filter((t) => t.kind !== 'vless')));
       replace(spSel, el('option', { value: 'all' }, T('все туннели и WAN')), opts(), el('option', { value: 'wan' }, T('WAN напрямую (') + (ov.wan.if || '?') + ')'));
       replace(pgSel, opts(), el('option', { value: 'wan' }, T('WAN напрямую')));
     }).catch(() => {});
@@ -114,6 +114,7 @@
         domainTool(runTool).node,
         card(T('Подобрать и применить MTU'), el('div', null, el('p', { class: 'muted small' }, T('Найти MTU для туннеля и сразу записать его в конфиг (туннель перезапустится).')),
           el('div', { class: 'input-group' }, mtuSel, el('button', { class: 'btn', onclick: async () => {
+            if (!mtuSel.value) { err(T('Нет доступных туннелей AmneziaWG')); return; }
             if (!await confirmBox(T('MTU для ') + mtuSel.value, T('Туннель будет перезапущен с новым MTU.'), T('Подобрать и применить'))) return;
             runTool({ tool: 'mtu-apply', name: mtuSel.value }, 'MTU ' + mtuSel.value);
           } }, icon('ruler', 'sm'), T('Применить')))), { icon: 'ruler' })),

@@ -197,9 +197,9 @@ coordinated(){  # coordinated ОПИСАНИЕ ПЕРЕМЕННЫЕ_ДЛЯ_VPS �
     if [ -n "${RECOVERY_UNIT:-}" ]; then
       "$DD/obfs-tune.sh" verify "$T" "$start" &&
         vrun "systemctl stop '$RECOVERY_UNIT.timer' && rm -f '$bk.rollback.sh'" >/dev/null 2>&1
-    else wait_hs "$T"; fi
+    elif [ "${RESTORE_TRIAL:-no}" = yes ]; then :; else wait_hs "$T"; fi
   }; then
-    say "✔ $what: туннель $T работает (handshake есть, интернет через него открывается)"
+    if [ "${RESTORE_TRIAL:-no}" = yes ]; then say "✔ исходный набор восстановлен"; else say "✔ $what: туннель $T работает (handshake есть, интернет через него открывается)"; fi
     vrun 'rm -f /root/vps-rotate.sh /root/awg-obf.txt' >/dev/null 2>&1
     if [ -n "${VPS_NO_KEEP:-}" ] && [ -z "${RECOVERY_UNIT:-}" ]; then rm -f "$pre"; vrun "rm -f '$bk'" >/dev/null 2>&1   # автоподбор (#33): копии не копятся
     else say "  прежний конфиг роутера: $pre (со старым ключом — удалите: shred -u $pre); на VPS: $bk"; fi
@@ -413,8 +413,18 @@ case "$cmd" in
     unset NK; exit $rc;;
   obfs)   # obfs [ТУННЕЛЬ] [--file ФАЙЛ] — новые случайные параметры или заданные (автоподбор #33)
     tn=""; of=""
-    recover=no
-    while [ $# -gt 0 ]; do case "$1" in --file) of=${2:-}; shift 2 || shift;; --recover) recover=yes; shift;; *) tn=$1; shift;; esac; done
+    recover=no; RESTORE_TRIAL=no
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --file) of=${2:-}; shift 2 || shift;;
+        --recover) recover=yes; shift;;
+        --restore-trial) RESTORE_TRIAL=yes; shift;;
+        *) tn=$1; shift;;
+      esac
+    done
+    if [ "$RESTORE_TRIAL" = yes ] && { [ "$recover" = yes ] || [ -z "$of" ] || [ -z "${VPS_NO_KEEP:-}" ]; }; then
+      die "восстановление исходного набора доступно только после подбора"
+    fi
     valid; need_script vps-rotate.sh; pick "$tn"
     if [ "$recover" = yes ]; then
       if [ "${VPS_VIA_VPN:-no}" = yes ] && [ -z "${AWG_RECOVERY_IFACE:-}" ]; then

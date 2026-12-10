@@ -237,6 +237,8 @@ def api_settings_set(h, d):
         raise ValueError("для GeoIP укажите страны, которые идут напрямую (например: ru cn by kz)")
     if upd.get("CLIENT_ROUTES") and (not e.get("TABLE") or not e.get("MARK") or not shutil.which("ip6tables")):
         raise ValueError("для маршрутов устройств нужны основной PBR и ip6tables")
+    if vpn_subnets_follow_policy(m) and (not e.get("TABLE") or not e.get("MARK")):
+        raise ValueError("для общих правил клиентов VPN-сервера нужен основной PBR")
     if m.get("SEC_GEO_PORTS", "").strip() and not m.get("SEC_GEO_ALLOW", "").strip():
         raise ValueError("для портов «только из разрешённых стран» укажите страны (например: ru)")
     changed = {k: v for k, v in upd.items() if e.get(k, DEFAULTS.get(k, "")) != v}
@@ -280,6 +282,8 @@ def api_service(h, d):
     with LOCK:
         if u == "awg-guard" and a == "disable" and env().get("CLIENT_ROUTES"):
             raise ValueError("сначала снимите ручные маршруты устройств")
+        if u in ("awg-guard", "awg-subnets") and a == "disable" and vpn_subnets_follow_policy(env()):
+            raise ValueError("сначала измените режим маршрутизации клиентов VPN-сервера")
         if a == "restart":
             rc, out = run(["systemctl", "restart", u], timeout=60)
         elif a == "enable":
@@ -342,6 +346,7 @@ def api_tool(h, d):
         return {"job": JOBS.start(k, lambda: speed_steps(lst, mb), 600)}
     if k == "mtu-apply":
         t = get_tunnel(str(d.get("name", "")))
+        wg_only(t)
         h.act("tool", {k: t})
         return {"job": JOBS.start(k, [os.path.join(DD, "mtu.sh"), t, "--apply"], 300)}
     if k not in TOOLS:

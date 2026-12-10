@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Сбор данных: состояние туннелей, обзор (с кешем), история и фоновые задачи."""
 from .core import *  # noqa: F401,F403  (всё из предыдущих модулей)
+from concurrent.futures import ThreadPoolExecutor
 
 # ======================================================================= имена устройств (аренды DHCP, соседи)
 LEASE_FILES = [os.environ.get("AWG_LEASES", "/run/dnsmasq.leases"), "/run/dnsmasq.leases", "/run/dnsmasq.dhcp.leases", "/var/run/dnsmasq.leases", "/tmp/dnsmasq.leases",
@@ -497,6 +498,27 @@ def curl(args, timeout=10):
     return run(["curl", "-s", "-4", "-m", str(timeout)] + args, timeout=timeout + 3)
 
 
+def probe_tunnel_mtu(t, mtu, targets):
+    """Молчание ICMP не является измерением MTU."""
+    def probe(host):
+        def ping(size):
+            return run(["ping", "-I", t, "-M", "do", "-c", "1", "-W", "1", "-s", str(size), host], timeout=3)
+
+        rc, output = ping(mtu - 28)
+        if rc == 0:
+            return "ok"
+        if re.search(r"message too long|frag needed|packet too big", output, re.I):
+            return "fail"
+        if ping(56)[0] == 0:
+            return "ok" if ping(mtu - 28)[0] == 0 else "limited"
+        return "unverified"
+
+    nodes = list(dict.fromkeys(targets))[:3] or ["1.1.1.1"]
+    with ThreadPoolExecutor(max_workers=len(nodes)) as pool:
+        results = list(pool.map(probe, nodes))
+    return next(s for s in ("ok", "fail", "limited", "unverified") if s in results)
+
+
 def tunnel_test(t):
     res = {"name": t, "handshake": hs_age(t), "https": [], "dns": False, "ip": "", "mtu": ""}
     targets = env().get("TARGETS", "1.1.1.1 8.8.8.8 9.9.9.9").split()
@@ -512,9 +534,9 @@ def tunnel_test(t):
             res["ip"] = out.strip()
             break
     mtu = read_file("%s/%s/mtu" % (SYSNET, t)).strip()
-    if mtu.isdigit() and not is_xray(t):     # Xray не пропускает ICMP: MTU так не проверить (#42)
-        rc, out = run(["ping", "-I", t, "-M", "do", "-c", "2", "-W", "2", "-s", str(int(mtu) - 28), "1.1.1.1"], timeout=8)
-        res["mtu"] = "ok" if rc == 0 else "fail"
+    if mtu.isdigit() and int(mtu) >= 1280 and not is_xray(t):  # Xray не пропускает ICMP (#42)
+        res["mtu_value"] = int(mtu)
+        res["mtu"] = probe_tunnel_mtu(t, int(mtu), targets)
     res["ok"] = any(x["ok"] for x in res["https"])
     return res
 

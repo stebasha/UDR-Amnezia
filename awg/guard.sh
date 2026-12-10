@@ -53,7 +53,7 @@ state_is_wan(){
 load(){
   TABLE=""; MARK=""; WANIF=""
   LEAK_GUARD=yes; LEAK_V6=block; TUN_DOMAINS=""; TUN_CLIENTS=""; DIRECT_DOMAINS=""; DIRECT_SUBNETS=""; EXTRA_SUBNETS=""; LISTS_MODE=off; GEO_COUNTRIES=""
-  DNS_INTERCEPT=no; DNS_CLIENTS=""; DNS_BLOCK_DOT=no; CLIENT_ROUTES=""
+  DNS_INTERCEPT=no; DNS_CLIENTS=""; DNS_BLOCK_DOT=no; CLIENT_ROUTES=""; EXTRA_SUBNETS_MODE=all
   [ -r "$DD/awg.env" ] && . "$DD/awg.env"
   MASK=${MARK#*/}; [ "$MASK" = "$MARK" ] && MASK=0xffffffff
   ROUTE_MARKS=""; WAN_MARKS=""
@@ -331,6 +331,12 @@ build_direct(){
       B iptables -t mangle -A $CX -m mark --mark "$mks" -j CONNMARK --set-xmark "0x0/$KS"
       B iptables -t mangle -A $CX -m mark --mark "$mks" -j MARK --set-xmark "0x0/$KS"
     done
+    if [ "$EXTRA_SUBNETS_MODE" = policy ]; then
+      # Даём клиентам VPN-сервера основную метку до GeoIP и исключений, если UniFi её не поставил.
+      for n in $EXTRA_SUBNETS; do
+        B iptables -t mangle -A "$CX" -s "$n" -m mark --mark "0x0/$MASK" -j MARK --set-xmark "$MARK"
+      done
+    fi
     for n in $DIRECT_SUBNETS; do B iptables -t mangle -A $CX -d "$n" -j MARK --set-xmark "0x0/$mask2"; done
     [ -n "$DIRECT_DOMAINS" ] && B iptables -t mangle -A $CX -m set --match-set $DIRSET dst -j MARK --set-xmark "0x0/$mask2"
     # списки и GeoIP (#38) — для меток основного и дополнительных маршрутов; пустой набор — правила нет (всё через туннель)
@@ -367,7 +373,7 @@ apply_body(){
   local hl="" hg=""; [ "$LISTN" -gt 0 ] && hl=L; [ "$GEON" -gt 0 ] && hg=G   # без $( ): каждая подстановка — fork
   printf -v h 'g13|%s|%s|%s%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$DNS_INTERCEPT $DNS_BLOCK_DOT $DNS_CLIENTS" "$LISTS_MODE" \
     "$hl" "$hg" "$MARK" "$ROUTE_MARKS" "$W" "$LEAK_GUARD" "$LEAK_V6" \
-    "$TUN_DOMAINS" "$TUN_CLIENTS" "$DIRECT_DOMAINS" "$DIRECT_SUBNETS" "$EXTRA_SUBNETS" "$SUBIF" "$CLIENT_ROUTES $MAIN_WAN $WAN_MARKS"
+    "$TUN_DOMAINS" "$TUN_CLIENTS" "$DIRECT_DOMAINS" "$DIRECT_SUBNETS" "$EXTRA_SUBNETS_MODE $EXTRA_SUBNETS" "$SUBIF" "$CLIENT_ROUTES $MAIN_WAN $WAN_MARKS"
   { IFS= read -r old < "$HASHF"; } 2>/dev/null   # IFS= — отпечаток может кончаться пробелом (интерфейсы подсетей): без него «изменился» каждый проход
   # по одному снимку родительских цепочек на проход; не прочитался (блокировка xtables) — в следующий проход
   mpre=$(iptables -t mangle -S PREROUTING 2>/dev/null) || return 0

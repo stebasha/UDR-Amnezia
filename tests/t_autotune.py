@@ -32,7 +32,7 @@ TL.tune_running = lambda: TUNE["running"]
 TL.vps_job_running = lambda: False
 TL.run = lambda cmd, timeout=60, env=None, inp=None: (RUNS.append(cmd), (0, ""))[1]
 applied = []
-TL.tune_apply = lambda h, n: (applied.append(n), {"ok": True, "msg": "набор %d поставлен" % n})[1]
+TL.tune_apply = lambda h, n, expected=None: (applied.append(n), {"ok": True, "msg": "набор %d поставлен" % n})[1]
 
 check("деградация меньше 15 минут — ждём", TL.autotune_tick() == [] and not RUNS)
 CLOCK["t"] += 600
@@ -50,6 +50,7 @@ open(TL.TUNE_RES, "w").write("# awgmain\tclient\t%d\t\n0\t0\t-1\t100\t0\t0.0\t0\
                              "1\t1\t2\t0\t45\t30.5\t95\tJc=7 Jmin=20 Jmax=300\n2\t1\t3\t5\t60\t12.0\t70\tJc=3 Jmin=10 Jmax=50\n" % (CLOCK["t"] - 30))
 CLOCK["t"] += 60
 m = TL.autotune_tick()
+token = m[0]["token"]
 check("итог: лучший набор предложен, текущий не работает", m and m[0]["kind"] == "offer" and m[0]["n"] == 1 and not m[0]["base_ok"]
       and m[0]["params"] == "Jc=7 Jmin=20 Jmax=300", m)
 ev = open(os.path.join(DD, "events.log")).read()
@@ -60,14 +61,19 @@ for _ in range(30):
     TL.autotune_tick()
 check("не чаще раза в сутки на туннель", len(RUNS) == n0, RUNS[n0:])
 try:
-    TL.autotune_apply(None, "awgmain", 2)
+    TL.autotune_apply(None, "awgmain", 2, token)
     check("кнопка: чужой набор отклонён", False)
 except ValueError as ex:
     check("кнопка: чужой набор отклонён", "устарело" in str(ex))
-r = TL.autotune_apply(None, "awgmain", 1)
+try:
+    TL.autotune_apply(None, "awgmain", 1, "0" * 16)
+    check("кнопка старого предложения с тем же номером отклонена", False)
+except ValueError:
+    check("кнопка старого предложения с тем же номером отклонена", True)
+r = TL.autotune_apply(None, "awgmain", 1, token)
 check("кнопка: предложенный набор ставится", r["ok"] and applied == [1], (r, applied))
 try:
-    TL.autotune_apply(None, "awgmain", 1)
+    TL.autotune_apply(None, "awgmain", 1, token)
     check("кнопка: повторно — нет", False)
 except ValueError:
     check("кнопка: повторно — нет", True)

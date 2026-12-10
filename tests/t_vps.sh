@@ -160,6 +160,13 @@ printf '\n[Peer]\nPublicKey = other\n' >> "$SRVCONF"
 "$V" obfs awgbackup --recover > "$T/rec3" 2>&1; rc=$?
 ck "восстановление VPS: общий сервер исключён" '[ "$rc" = 2 ] && grep -q "сервер обслуживает других клиентов" "$T/rec3"'
 cp "$T/recover.srv" "$SRVCONF"; cp "$T/recover.rt" "$DD/backup.conf"; "$DD/up.sh" awgbackup
+cp "$DD/backup.conf" "$T/restore.baseline"
+sed 's/^Jc = .*/Jc = 9/' "$SRVCONF" > "$T/restore.obf"
+touch "$STUB/broken"
+VPS_QUIET=1 VPS_NO_KEEP=1 "$V" obfs awgbackup --file "$T/restore.obf" --restore-trial > "$T/rec4" 2>&1; rc=$?
+ck "VPS: исходные параметры восстанавливаются даже при отсутствии handshake" '[ "$rc" = 0 ] && grep -q "исходный набор восстановлен" "$T/rec4" && grep -q "^Jc = 9" "$SRVCONF" && grep -q "^Jc = 9" "$DD/backup.conf"'
+rm -f "$STUB/broken"
+cp "$T/recover.srv" "$SRVCONF"; cp "$T/restore.baseline" "$DD/backup.conf"; "$DD/up.sh" awgbackup
 printf 'MAIN=awgmain\nBACKUP=awgbackup\nVPS_IP=203.0.113.9\nTUNNELS_EXTRA="awgalt1"\n' > "$DD/awg.env"
 sed 's/^H1 = .*/H1 = 5-100/' "$DD/backup.conf" > "$DD/awgalt1.conf"
 ck "обфускация: AWG 2.0 (H — диапазон) не трогаем" '! "$V" obfs awgalt1 > "$T/o4" && grep -q "AWG 2.0" "$T/o4"'

@@ -204,7 +204,11 @@
     let j = null;
     try { j = await r.json(); } catch (e) { j = { error: T('неожиданный ответ (') + r.status + ')' }; }
     if (r.status === 401 && path !== '/api/login') { stopTimers(); showLogin(j && j.setup); const e401 = new ApiErr('нужен вход'); e401.auth = true; throw e401; }
-    if (!r.ok) throw new ApiErr((j && j.error) || (T('ошибка ') + r.status));
+    if (!r.ok) {
+      const error = new ApiErr((j && j.error) || (T('ошибка ') + r.status));
+      error.status = r.status;
+      throw error;
+    }
     return j;
   }
   function every(ms, fn, now) {
@@ -305,8 +309,16 @@
       let done = false;
       const inp = el('input', { class: 'input', type: 'password', autocomplete: 'current-password',
         'aria-label': T('Пароль от этой веб-панели (тот же, что при входе)') });
-      const go = () => { done = true; m.close(); res(inp.value); };
-      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+      inp.required = true;
+      const go = () => {
+        if (done || !inp.reportValidity()) return;
+        const value = inp.value;
+        done = true;
+        inp.value = '';
+        m.close();
+        res(value);
+      };
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && !e.repeat) { e.preventDefault(); go(); } });
       const m = modal(title, el('div', null, text ? el('p', null, text) : null, el('div', { class: 'field' }, el('label', null, T('Пароль от этой веб-панели (тот же, что при входе)')), inp)), [
         el('button', { class: 'btn', onclick: () => { done = true; m.close(); res(null); } }, T('Отмена')),
         el('button', { class: 'btn primary', onclick: go }, T('Подтвердить')),
