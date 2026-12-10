@@ -662,7 +662,8 @@ SETTINGS = {
     "RECHECK_AFTER": (v_int(0, 3600), ["awg-failover"], "Недоступный приоритетный канал проверять реже через, с"),
     "RECHECK_SLOW": (v_int(5, 600), ["awg-failover"], "Тогда проверять раз в, с"),
     "RECHECK_MAX": (v_int(5, 3600), ["awg-failover"], "После 10 минут — раз в, с"),
-    "EXTRA_SUBNETS": (v_subnets, ["awg-subnets", "awg-guard"], "Подсети VPN-сервера роутера"),
+    "EXTRA_SUBNETS": (v_subnets, ["awg-guard", "awg-subnets"], "Подсети VPN-сервера роутера"),
+    "EXTRA_SUBNETS_MODE": (v_choice("all", "policy"), ["awg-guard", "awg-subnets"], "Маршрутизация клиентов VPN-сервера"),
     "TUN_DOMAINS": (v_domains, ["awg-self", "awg-guard"], "Сайты через туннель (даже из выбранных стран)"),
     "CLIENT_ROUTES": (v_client_routes, ["awg-guard"], "Маршруты устройств"),
     "TUN_CLIENTS": (v_hosts, ["awg-guard"], "Для кого сайты через туннель без PBR (пусто — LAN и клиенты VPN-сервера)"),
@@ -696,7 +697,7 @@ SETTINGS = {
     "SEC_RATE_BAN_HOURS": (v_int(1, 168), ["awg-guard"], "Блокировка за подбор паролей на, ч"),
     "SEC_ALLOW_IPS": (v_hosts, ["awg-guard"], "Адреса, которые не блокируются никогда"),
 }
-DEFAULTS = {"FAILOVER_WAN": "yes", "RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
+DEFAULTS = {"FAILOVER_WAN": "yes", "EXTRA_SUBNETS_MODE": "all", "RECOVER_SEC": "600", "QUALITY": "yes", "QUALITY_LOSS": "40", "QUALITY_RTT": "0", "MIN_DWELL": "120",
             "AUTO_TUNE_RECOVERY": "no",
             "CHECK_RX_MIN": "65536", "CHECK_MAX_AGE": "60", "RECHECK_AFTER": "120", "RECHECK_SLOW": "30", "RECHECK_MAX": "60",
             "LEAK_GUARD": "no", "LEAK_V6": "block", "UI_FIX": "no", "UI_DOMAINS": "ui.com", "UI_DNS": "9.9.9.9",
@@ -744,6 +745,10 @@ def unit_off(u):
         run([os.path.join(DD, rm), "remove"], timeout=60)
 
 
+def vpn_subnets_follow_policy(e):
+    return bool(e.get("EXTRA_SUBNETS", "").strip()) and e.get("EXTRA_SUBNETS_MODE") == "policy"
+
+
 def apply_services(services, e):
     """После смены настроек: включить нужные службы, перезапустить затронутые."""
     msgs = []
@@ -753,7 +758,8 @@ def apply_services(services, e):
                     or e.get("DNS_ALL_TUNNEL") == "yes",
         "awg-guard": e.get("LEAK_GUARD") == "yes" or bool((e.get("TUN_DOMAINS", "") + e.get("DIRECT_DOMAINS", "")
                                                           + e.get("DIRECT_SUBNETS", "")).strip())
-                     or bool(e.get("CLIENT_ROUTES")) or e.get("LISTS_MODE", "off") != "off" or e.get("DNS_INTERCEPT") == "yes" or e.get("SEC_PROTECT") == "yes",
+                     or bool(e.get("CLIENT_ROUTES")) or vpn_subnets_follow_policy(e)
+                     or e.get("LISTS_MODE", "off") != "off" or e.get("DNS_INTERCEPT") == "yes" or e.get("SEC_PROTECT") == "yes",
         "awg-metrics": svc_installed("awg-metrics") or bool(e.get("METRICS_PORT")),
     }
     for u in services:

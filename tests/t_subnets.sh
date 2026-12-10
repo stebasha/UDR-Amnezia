@@ -14,10 +14,27 @@ S=$STUB; echo "ip $*" >> $S/ip.log
 tname(){ [ "$1" = 178 ] && echo 178.wgclt1 || echo "$1"; }
 case "$1 $2" in
   "rule show") cat $S/rules 2>/dev/null;;
-  "rule add") src=$4; tb=$6; pr=${!#}; sp=""; [ "$7" = suppress_prefixlength ] && sp=" suppress_prefixlength 0"
-              printf '%s:\tfrom %s lookup %s%s\n' "$pr" "$src" "$(tname "$tb")" "$sp" >> $S/rules;;
-  "rule del") src=$4; pr=$6; n=$(grep -n -m1 -E "^$pr:[[:space:]]+from $src " $S/rules 2>/dev/null | cut -d: -f1)
-              [ -n "$n" ] || exit 2; sed -i "${n}d" $S/rules;;
+  "rule add"|"rule del")
+    op=$2; shift 3; src=$1; shift
+    mark=""; tb=""; sp=""; pr=""
+    while [ $# -gt 1 ]; do
+      case "$1" in
+        fwmark) [ "$2" = 0/0 ] || mark=" fwmark $2";;
+        lookup) tb=$(tname "$2");;
+        suppress_prefixlength) sp=" suppress_prefixlength $2";;
+        priority) pr=$2;;
+      esac
+      shift 2
+    done
+    printf -v line '%s:\tfrom %s%s lookup %s%s' "$pr" "$src" "$mark" "$tb" "$sp"
+    if [ "$op" = add ]; then
+      [ ! -e "$S/reject_mark" ] || [ -z "$mark" ] || exit 2
+      echo "$line" >> "$S/rules"
+    else
+      n=$(grep -n -m1 -Fx "$line" "$S/rules" 2>/dev/null | cut -d: -f1)
+      [ -n "$n" ] || exit 2
+      sed -i "${n}d" "$S/rules"
+    fi;;
   "route show") if [ "$4" = all ]; then awk -v s="$6" '$1==s {print s" dev "$2" proto kernel scope link"}' $S/vpn 2>/dev/null
                 else cat "$S/rt-$4" 2>/dev/null; fi;;
   "route replace") f=$S/rt-${!#}; sed -i "\#^$3 #d" "$f" 2>/dev/null; echo "$3 dev $5 scope link" >> "$f";;
@@ -46,6 +63,14 @@ $G apply
 ck "правило подсети не из списка убрано" '[ "$(nr 6101 10.99.0.0/24 178)" = 0 ]'
 sed -i 's/^TABLE=178/TABLE=179/' "$DD/awg.env"; $G apply
 ck "сменилась таблица PBR: правило 6101 ведёт в новую, старое убрано" '[ "$(nr 6101 192.168.3.0/24 179)" = 1 ] && [ "$(nr 6101 192.168.3.0/24 178)" = 0 ]'
+printf 'EXTRA_SUBNETS_MODE=policy\nMARK=0x6a0000/0x7e0000\n' >> "$DD/awg.env"
+touch "$STUB/reject_mark"; $G apply
+ck "при ошибке ядра прежнее правило остаётся" '[ "$(nr 6101 192.168.3.0/24 179)" = 1 ] && ! grep -q fwmark "$STUB/rules"'
+rm -f "$STUB/reject_mark"
+$G apply
+ck "общая политика: правило 6101 требует метку, локальное правило и обратный маршрут сохранены" 'grep -q "^6101:.*from 192.168.3.0/24 fwmark 0x6a0000/0x7e0000 lookup 179$" "$STUB/rules" && [ "$(nr 6101 192.168.3.0/24 179)" = 0 ] && [ "$(nr 6100 192.168.3.0/24 main)" = 1 ] && grep -q "^192.168.3.0/24 dev wgsrv1" "$STUB/rt-179"'
+printf 'EXTRA_SUBNETS_MODE=all\n' >> "$DD/awg.env"; $G apply
+ck "обратное переключение не оставляет правила с меткой" '[ "$(nr 6101 192.168.3.0/24 179)" = 1 ] && ! grep -q fwmark "$STUB/rules"'
 sed -i 's/^EXTRA_SUBNETS=.*/EXTRA_SUBNETS=""/' "$DD/awg.env"; $G apply
 ck "подсети убраны из настроек: правила сняты" '! grep -q "192.168.3.0/24" "$STUB/rules"'
 echo "== subnets: ошибок $fails"; [ $fails = 0 ]

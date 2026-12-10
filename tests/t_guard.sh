@@ -3,7 +3,10 @@
 COMP=${1:-comp}; HERE=$(cd "$(dirname "$0")" && pwd); COMP=$(cd "$COMP" && pwd)
 T=$(mktemp -d); export STUB=$T/stub DD=$T/dd; mkdir -p $STUB $DD
 export AWG_RUN=$T/run; mkdir -p "$AWG_RUN"
-export PATH=$HERE/stubs2:$PATH
+mkdir -p "$T/bin"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/systemctl"
+chmod 755 "$T/bin/systemctl"
+export PATH=$T/bin:$HERE/stubs2:$PATH
 fails=0
 ck(){ if eval "$2"; then echo "  OK   $1"; else echo "  FAIL $1"; fails=$((fails+1)); fi; }
 cat > $DD/awg.env <<ENV
@@ -110,6 +113,12 @@ ck "IPv6 помечается для VPN, при отсутствии маршр
 printf 'CLIENT_ROUTES=""\n' >> "$DD/awg.env"
 $G apply
 ck "отмена ручной политики удаляет правила устройств" '! iptables -t mangle -S AWG_DIRECT_POST | grep -q mac-source && ! ip6tables -t mangle -S PREROUTING | grep -q AWG_DIRECT_POST'
+printf 'EXTRA_SUBNETS_MODE=policy\n' >> "$DD/awg.env"
+$G apply
+ck "VPN-сеть: метка перед GeoIP и исключениями" 'iptables -t mangle -S AWG_DIRECT_POST | awk "index(\$0, \"-s 192.168.3.0/24 -m mark --mark 0x0/0x7e0000 -j MARK --set-xmark 0x6a0000/0x7e0000\"){seen=NR} /--match-set AWG_GEO dst/{geo=NR} /--match-set AWG_DIRECT dst/{direct=NR} END{exit !(seen && direct>seen && geo>seen)}"'
+printf 'EXTRA_SUBNETS_MODE=all\n' >> "$DD/awg.env"
+$G apply
+ck "VPN-сеть: режим всего трафика убирает дополнительную маркировку" '! iptables -t mangle -S AWG_DIRECT_POST | grep -q -- "-s 192.168.3.0/24"'
 $G remove
 ck "remove: цепочек нет" '! iptables -S FORWARD | grep -q AWG_GUARD && ! iptables -t mangle -S PREROUTING | grep -q AWG_ && ! ip6tables -S FORWARD | grep -q AWG_GUARD && ! iptables -t nat -S PREROUTING | grep -q AWG_ && ! iptables -S FORWARD | grep -q AWG_DNS'
 echo "guard: провалов $fails"; rm -rf $T; exit $fails

@@ -991,6 +991,12 @@ def main():
         srl = open(os.path.join(LAB, "systemd-run.log")).read()
         check("списки: обновление отдельной службой awg-lists", s == 200 and "--unit=awg-lists" in srl and "lists.sh update" in srl, (j, srl[-300:]))
         a.post("/api/settings", {"values": {"LISTS_MODE": "off"}})
+        s, j = a.post("/api/settings", {"values": {"EXTRA_SUBNETS_MODE": "policy"}})
+        _, policy_settings = a.get("/api/settings")
+        check("VPN-сервер: режим общих правил сохраняется", s == 200 and policy_settings["values"]["EXTRA_SUBNETS_MODE"] == "policy", j)
+        s, j = a.post("/api/settings", {"values": {"EXTRA_SUBNETS_MODE": "other"}})
+        check("VPN-сервер: неизвестный режим отклонён", s == 400, j)
+        a.post("/api/settings", {"values": {"EXTRA_SUBNETS_MODE": "all"}})
         # ---------- 1.7 (#39): перехват DNS устройств
         s, j = a.post("/api/settings", {"values": {"DNS_CLIENTS": "192.168.1.50 bad"}})
         check("DNS: неверный клиент отклонён", s == 400, j)
