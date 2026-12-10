@@ -247,24 +247,51 @@
   const ok = (m) => toast(m, 'ok');
   const err = (e) => toast(e && e.message ? e.message : String(e), 'err');
 
+  let modalId = 0;
   function modal(title, body, buttons, opts) {
     opts = opts || {};
+    const opener = document.activeElement;
+    const previous = Array.from(document.querySelectorAll('.modal-bg')).pop();
+    const app = $('#app');
+    const label = 'dialog-title-' + (++modalId);
     const bg = el('div', { class: 'modal-bg' });
-    const close = () => { bg.remove(); document.removeEventListener('keydown', esc); if (opts.onclose) opts.onclose(); };
-    // Esc закрывает только верхнее окно (раньше закрывались все открытые разом — например, редактор вместе со сравнением)
-    const esc = (e) => { if (e.key === 'Escape' && Array.from(document.querySelectorAll('.modal-bg')).pop() === bg) close(); };
+    const close = () => {
+      if (!bg.isConnected) return;
+      bg.remove();
+      document.removeEventListener('keydown', keys);
+      const top = Array.from(document.querySelectorAll('.modal-bg')).pop();
+      if (top) top.inert = false;
+      app.inert = Boolean(top);
+      if (opener && opener.isConnected && (!top || top.contains(opener))) opener.focus({ preventScroll: true });
+      if (opts.onclose) opts.onclose();
+    };
+    const keys = (e) => {
+      if (Array.from(document.querySelectorAll('.modal-bg')).pop() !== bg) return;
+      if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const items = Array.from(m.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]'))
+        .filter((node) => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length);
+      const first = items[0], last = items[items.length - 1];
+      if (!first || (e.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        e.preventDefault();
+        (e.shiftKey ? last || m : first || m).focus();
+      }
+    };
     const ft = el('div', { class: 'ft' });
-    const m = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true' },
-      el('div', { class: 'hd' }, el('h2', null, title), el('button', { class: 'btn ghost icon', 'aria-label': T('Закрыть'), onclick: close }, icon('x'))),
+    const m = el('div', { class: 'modal' + (opts.wide ? ' wide' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': label, tabindex: -1 },
+      el('div', { class: 'hd' }, el('h2', { id: label }, title), el('button', { class: 'btn ghost icon', 'aria-label': T('Закрыть'), onclick: close }, icon('x'))),
       el('div', { class: 'bd' }, body), ft);
     for (const b of buttons || []) ft.appendChild(b);
     if (!(buttons || []).length) ft.remove();
     bg.appendChild(m);
     bg.addEventListener('mousedown', (e) => { if (e.target === bg && !opts.sticky) close(); });
-    document.addEventListener('keydown', esc);
+    document.addEventListener('keydown', keys);
     document.body.appendChild(bg);
-    const f = m.querySelector('input,textarea,select');
-    if (f) setTimeout(() => { f.focus(); if (f.tagName === 'TEXTAREA') { f.setSelectionRange(0, 0); f.scrollTop = 0; } }, 30);
+    app.inert = true;
+    if (previous) previous.inert = true;
+    const f = Array.from(m.querySelectorAll('input,textarea,select')).find((node) => !node.disabled && node.getClientRects().length);
+    (f || m).focus();
+    if (f && f.tagName === 'TEXTAREA') { f.setSelectionRange(0, 0); f.scrollTop = 0; }
     return { close, root: m };
   }
   function confirmBox(title, text, yes, danger) {
@@ -382,9 +409,33 @@
   function shell() {
     const app = $('#app');
     app.className = '';
-    const side = el('nav', { class: 'side', 'aria-label': T('Разделы') },
+    const side = el('nav', { class: 'side', id: 'section-nav', 'aria-label': T('Разделы') },
       NAV.map(([id, name, ic]) => el('a', { class: 'nav', href: '#/' + id, 'data-page': id, title: name }, icon(ic), el('span', null, name))),
       el('div', { class: 'foot', id: 'side-foot' }));
+    const navButton = el('button', { type: 'button', class: 'btn mobile-nav', 'aria-controls': side.id, 'aria-expanded': 'false' }, T('Разделы'));
+    const openNav = (open) => {
+      side.classList.toggle('open', open);
+      navButton.setAttribute('aria-expanded', String(open));
+    };
+    navButton.addEventListener('click', () => {
+      const open = !side.classList.contains('open');
+      openNav(open);
+      if (open) (side.querySelector('[aria-current="page"]') || side.querySelector('a')).focus();
+    });
+    side.addEventListener('click', (e) => {
+      if (e.target.closest('a') && side.classList.contains('open')) {
+        openNav(false);
+        navButton.focus();
+      }
+    });
+    const closeNav = (e) => {
+      if (e.key === 'Escape' && side.classList.contains('open') && navButton.offsetWidth) {
+        openNav(false);
+        navButton.focus();
+      }
+    };
+    side.addEventListener('keydown', closeNav);
+    navButton.addEventListener('keydown', closeNav);
     const thIcon = { auto: 'auto', light: 'sun', dark: 'moon' };
     const thBtn = el('button', { class: 'btn ghost icon', title: T('Тема'), 'aria-label': T('Тема') });
     const setThIcon = () => replace(thBtn, icon(thIcon[themeGet()]));
@@ -400,6 +451,7 @@
     av.addEventListener('click', (e) => { e.stopPropagation(); userMenu(); });
     const top = el('header', { class: 'top' },
       el('div', { class: 'brand' }, logo(), el('span', { class: 'nm2' }, 'UDR-Amnezia'), el('span', { class: 'ver', id: 'ver' }, S.version)),
+      navButton,
       el('div', { class: 'host', id: 'host' }),
       el('div', { class: 'actions' }, el('span', { id: 'gstat' }),
         el('button', { class: 'btn ghost langsw', title: LANG === 'en' ? 'Русский' : 'English', onclick: () => setLang(LANG === 'en' ? 'ru' : 'en') }, LANG === 'en' ? 'RU' : 'EN'), thBtn, av));
@@ -450,7 +502,12 @@
     stopTimers();
     S.redraw = null;
     S.page = page;
-    document.querySelectorAll('.nav').forEach((n) => n.classList.toggle('on', n.dataset.page === page));
+    document.querySelectorAll('.nav').forEach((n) => {
+      const current = n.dataset.page === page;
+      n.classList.toggle('on', current);
+      if (current) n.setAttribute('aria-current', 'page');
+      else n.removeAttribute('aria-current');
+    });
     const main = $('#main');
     clear(main);
     window.scrollTo(0, 0);
@@ -469,7 +526,7 @@
   function tabs(items, cur, onpick) {
     const bar = el('div', { class: 'tabs', role: 'tablist' });
     for (const [id, name] of items) {
-      bar.appendChild(el('button', { class: 'tab' + (id === cur ? ' on' : ''), role: 'tab', onclick: () => onpick(id) }, name));
+      bar.appendChild(el('button', { class: 'tab' + (id === cur ? ' on' : ''), role: 'tab', 'aria-selected': String(id === cur), onclick: () => onpick(id) }, name));
     }
     return bar;
   }
@@ -660,7 +717,12 @@
     links.appendChild(sv('path', { d: 'M' + xR + ' ' + (cy + 31) + ' L' + xR + ' ' + yb + ' L' + xI + ' ' + yb + ' L' + xI + ' ' + (cy + 28), class: 'link ' + (ov.wan_fallback ? 'warn' : 'idle') }));
     nodes.appendChild(sv('text', { x: (xR + xI) / 2, y: yb - 6, class: 'm', 'text-anchor': 'middle' }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')));
     s.appendChild(links); s.appendChild(nodes);
-    return s;
+    return [s, el('div', { class: 'topo-compact stack' },
+      el('div', { class: 'row between wrap' }, el('b', null, ov.host),
+        el('span', { class: 'badge ' + (ov.pbr.killswitch ? 'ok' : 'crit') }, ov.pbr.killswitch ? T('kill switch: есть') : T('kill switch: НЕТ'))),
+      tl.map((t) => el('div', { class: 'row between wrap' }, el('span', null, t.label || t.name),
+        el('span', { class: 'badge ' + (t.recovering ? 'warn' : STATUS[t.status][0]) }, t.recovering ? T('восстановление') : STATUS[t.status][1]))),
+      el('div', { class: 'badge ' + (ov.wan_fallback ? 'warn' : '') }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')))];
   }
 
   // ===================================================================== ОБЗОР

@@ -85,6 +85,35 @@ def main():
                     check("настройки → %s без ошибок JS" % t, not errors, errors[-3:])
             step("страницы", pages)
 
+            def narrow_screen():
+                page.set_viewport_size({"width": 320, "height": 720})
+                try:
+                    page.goto(URL + "#/overview")
+                    menu = page.get_by_role("button", name="Разделы", exact=True)
+                    nav = page.get_by_role("navigation", name="Разделы", exact=True)
+                    expect(menu).to_be_visible()
+                    expect(page.locator(".topo-compact")).to_be_visible()
+                    expect(nav).not_to_be_visible()
+                    menu.click()
+                    expect(menu).to_have_attribute("aria-expanded", "true")
+                    expect(nav.get_by_role("link", name="Обзор", exact=True)).to_be_focused()
+                    page.keyboard.press("Escape")
+                    expect(menu).to_be_focused()
+                    menu.click()
+                    nav.get_by_role("link", name="Клиенты", exact=True).click()
+                    expect(menu).to_have_attribute("aria-expanded", "false")
+                    expect(page.get_by_role("heading", name="Клиенты в туннеле", exact=True)).to_be_visible()
+                    for path in ("overview", "tunnels", "clients", "routing", "security", "tools", "system", "logs/events",
+                                 "settings/failover", "settings/vps", "settings/xui", "settings/backups"):
+                        page.goto(URL + "#/" + path)
+                        expect(page.locator("main h1").first).to_be_visible()
+                        page.wait_for_timeout(350)
+                        width = page.evaluate("document.documentElement.scrollWidth")
+                        check("320 px: %s помещается по ширине" % path, width <= 321, width)
+                finally:
+                    page.set_viewport_size({"width": 1280, "height": 800})
+            step("мобильная навигация", narrow_screen)
+
             def lists_form():
                 page.goto(URL + "#/routing")
                 card = page.locator(".card", has=page.get_by_text("Списки, GeoIP и исключения", exact=True))
@@ -200,9 +229,11 @@ def main():
 
             def reboot():
                 page.goto(URL + "#/overview")
-                page.get_by_role("button", name="Перезагрузить").first.click()
+                opener = page.get_by_role("button", name="Перезагрузить").first
+                opener.click()
                 dlg = page.locator(".modal-bg").nth(0)
-                expect(dlg.get_by_text("Перезагрузить роутер?")).to_be_visible()
+                expect(dlg.get_by_role("dialog", name="Перезагрузить роутер?")).to_be_visible()
+                expect(dlg.locator("input[type=password]")).to_be_focused()
                 dlg.locator("input[type=password]").fill("wrong")
                 dlg.get_by_role("button", name="Перезагрузить").click()
                 expect(page.locator(".toast").last).to_contain_text("пароль")
@@ -212,6 +243,7 @@ def main():
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(300)
                 check("перезагрузка: Esc закрывает диалог", page.locator(".modal-bg").count() == 0)
+                expect(opener).to_be_focused()
             step("перезагрузка", reboot)
 
             def lang():

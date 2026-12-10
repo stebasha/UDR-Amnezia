@@ -148,6 +148,11 @@
     links.appendChild(sv('path', { d: 'M' + xR + ' ' + (cy + 31) + ' L' + xR + ' ' + yb + ' L' + xI + ' ' + yb + ' L' + xI + ' ' + (cy + 28), class: 'link ' + (ov.wan_fallback ? 'warn' : 'idle') }));
     nodes.appendChild(sv('text', { x: (xR + xI) / 2, y: yb - 6, class: 'm', 'text-anchor': 'middle' }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')));
     s.appendChild(links); s.appendChild(nodes);
-    return s;
+    return [s, el('div', { class: 'topo-compact stack' },
+      el('div', { class: 'row between wrap' }, el('b', null, ov.host),
+        el('span', { class: 'badge ' + (ov.pbr.killswitch ? 'ok' : 'crit') }, ov.pbr.killswitch ? T('kill switch: есть') : T('kill switch: НЕТ'))),
+      tl.map((t) => el('div', { class: 'row between wrap' }, el('span', null, t.label || t.name),
+        el('span', { class: 'badge ' + (t.recovering ? 'warn' : STATUS[t.status][0]) }, t.recovering ? T('восстановление') : STATUS[t.status][1]))),
+      el('div', { class: 'badge ' + (ov.wan_fallback ? 'warn' : '') }, ov.wan_fallback ? T('Активен аварийный WAN') : T('Обычный трафик через WAN')))];
   }
 
