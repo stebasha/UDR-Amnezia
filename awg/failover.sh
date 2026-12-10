@@ -459,7 +459,11 @@ cleanup(){  # cleanup [all] — убрать маршруты туннелей; 
   cleanup_tunnels
   remove_wan
   rm -f -- "$STATEF"
-  [ "$1" = all ] && { ip route del blackhole default metric 200 table "$TABLE" 2>/dev/null; v6_off; }
+  if [ "$1" = all ]; then
+    ip route del blackhole default metric 200 table "$TABLE" 2>/dev/null
+    ip -4 rule del fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null
+    v6_off
+  fi
   return 0
 }
 

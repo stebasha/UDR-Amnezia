@@ -71,6 +71,8 @@ ck "остановка: blackhole остаётся (kill switch на время 
 ck "при переключении сброшен conntrack прежнего туннеля" 'grep -q -- "-D -q 10.9.0." $STUB/conntrack.log'
 bash "$COMP/failover.sh" cleanup all
 ck "cleanup all убирает и blackhole" 'grep -q "blackhole" $STUB/routes-del.log'
+ck "cleanup all ограничивает удаление правила своей меткой, таблицей и приоритетом" '
+  grep -Fxq "ip -4 rule del fwmark 0x6a0000/0x7e0000 lookup 178 priority 32504 proto 99" "$STUB/ip.log"'
 
 # ---- дополнительный маршрут (#22): своя таблица, своё состояние и ручной выбор; чужой активный туннель не сбрасывается
 mkdir -p $DD/route.d

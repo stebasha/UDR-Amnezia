@@ -1505,7 +1505,11 @@ cleanup(){  # cleanup [all] — убрать маршруты туннелей; 
   cleanup_tunnels
   remove_wan
   rm -f -- "$STATEF"
-  [ "$1" = all ] &amp;&amp; { ip route del blackhole default metric 200 table "$TABLE" 2&gt;/dev/null; v6_off; }
+  if [ "$1" = all ]; then
+    ip route del blackhole default metric 200 table "$TABLE" 2&gt;/dev/null
+    ip -4 rule del fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2&gt;/dev/null
+    v6_off
+  fi
   return 0
 }
 
@@ -1874,7 +1878,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 832 строк">Показать целиком · 832 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 836 строк">Показать целиком · 836 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR
@@ -3429,12 +3433,7 @@ for u in $(systemctl list-units --plain --no-legend "awg-xray-*" 2&gt;/dev/null 
 for i in $(ip -br link 2&gt;/dev/null | awk '$1 ~ /^awg/ {sub(/@.*/,"",$1); print $1}'); do ip link del "$i" 2&gt;/dev/null &amp;&amp; echo "туннель $i удалён"; done
 pkill -x amneziawg-go 2&gt;/dev/null
 
-<span class="c"># 5. правило PBR, которое добавил сам сторож (метка proto 99; правило UniFi не трогаем)</span>
-ip -4 rule show 2&gt;/dev/null | awk '/ proto 99/ {sub(":","",$1); print $1}' | while read -r p; do ip -4 rule del priority "$p" proto 99 2&gt;/dev/null; done
-<span class="c"># ip rule подсетей VPN-сервера (если subnets.sh уже нет)</span>
-for p in 6100 6101; do for _ in 1 2 3 4 5 6 7 8; do ip rule del priority $p 2&gt;/dev/null || break; done; done
-
-<span class="c"># 6. панель, команды, баннер, автовосстановление</span>
+<span class="c"># 5. панель, команды, баннер, автовосстановление</span>
 BD=${AWG_BINDIR:-/usr/local/bin}
 for a in awgctl awg-selftest awgs; do
   [ -L "$BD/$a" ] &amp;&amp; case "$(readlink "$BD/$a")" in /data/awg/*|"$D"/*) rm -f "$BD/$a";; esac
@@ -3449,7 +3448,7 @@ rm -f /tmp/awg-sim-down /run/awg-force /run/awg-state /run/awg-*.lock /tmp/awg-s
 if [ "$1" = --purge ]; then rm -rf "$D"; echo "Удалено всё, включая $D"; else echo "Службы и правила убраны. Файлы остались в $D (полностью: $0 --purge)"; fi
 echo "Профиль VPN Client и правила Policy-Based Routes удалите в интерфейсе UniFi сами, если они больше не нужны."
 EOF
-chmod 755 /data/awg/awg-uninstall.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 76 строк">Показать целиком · 76 строк</button></figure>
+chmod 755 /data/awg/awg-uninstall.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 71 строк">Показать целиком · 71 строк</button></figure>
   <p><code>/data/awg/awg-uninstall.sh</code> убирает службы, маршруты, правила iptables, интерфейсы и строки в <code>.bashrc</code>, возвращает баннер. С ключом <code>--purge</code> удаляет и <code>/data/awg</code> вместе с конфигами. Профиль-рельсу и правила PBR удалите в UniFi вручную, <b>сначала правила</b>: пока правило ссылается на рельсу без AWG-маршрута, его устройства остаются без интернета. На VPS: <code>systemctl disable --now awg-server; rm -rf /etc/amnezia /etc/systemd/system/awg-server.service /usr/local/bin/awg-up.sh</code>.</p>
 </section>
 

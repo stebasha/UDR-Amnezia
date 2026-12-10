@@ -52,12 +52,7 @@ for u in $(systemctl list-units --plain --no-legend "awg-xray-*" 2>/dev/null | a
 for i in $(ip -br link 2>/dev/null | awk '$1 ~ /^awg/ {sub(/@.*/,"",$1); print $1}'); do ip link del "$i" 2>/dev/null && echo "туннель $i удалён"; done
 pkill -x amneziawg-go 2>/dev/null
 
-# 5. правило PBR, которое добавил сам сторож (метка proto 99; правило UniFi не трогаем)
-ip -4 rule show 2>/dev/null | awk '/ proto 99/ {sub(":","",$1); print $1}' | while read -r p; do ip -4 rule del priority "$p" proto 99 2>/dev/null; done
-# ip rule подсетей VPN-сервера (если subnets.sh уже нет)
-for p in 6100 6101; do for _ in 1 2 3 4 5 6 7 8; do ip rule del priority $p 2>/dev/null || break; done; done
-
-# 6. панель, команды, баннер, автовосстановление
+# 5. панель, команды, баннер, автовосстановление
 BD=${AWG_BINDIR:-/usr/local/bin}
 for a in awgctl awg-selftest awgs; do
   [ -L "$BD/$a" ] && case "$(readlink "$BD/$a")" in /data/awg/*|"$D"/*) rm -f "$BD/$a";; esac

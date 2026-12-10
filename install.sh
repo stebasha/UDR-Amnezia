@@ -1842,7 +1842,10 @@ do_restore(){
   title "Восстановление после обновления прошивки"
   [ -x "$DD/awg-restore.sh" ] || die "нет $DD/awg-restore.sh — установка не найдена"
   seed_units
-  "$DD/awg-restore.sh" | sed 's/^/  /'
+  if ! (set -o pipefail; "$DD/awg-restore.sh" | sed 's/^/  /'); then
+    err "Восстановление завершилось с ошибкой."
+    return 1
+  fi
   local t; t=$(env_get TABLE)
   if [ -n "$(env_get EXTRA_SUBNETS)" ] && [ -f "$DD/awg-subnets.service" ] && ! svc_active awg-subnets; then
     unit_on awg-subnets && ok "служба awg-subnets восстановлена"
