@@ -8,7 +8,7 @@
 #                              таблица и метка PBR, своя цепочка туннелей — из route.d/ID.env (служба awg-failover-ID)
 # IPv6 через туннель (#23, LEAK_V6=route, по желанию): IPv6 с меткой PBR — в таблицу PBR IPv6 на активный туннель,
 # если у туннеля есть IPv6-адрес; иначе unreachable (устройство сразу переходит на IPv4). NAT66 на туннеле.
-# Туннели по приоритету: MAIN, BACKUP, затем TUNNELS_EXTRA из awg.env. Активен один, остальные на подхвате:
+# Туннели по приоритету: MAIN, BACKUP, затем TUNNELS_EXTRA из awg.env с учётом awg-roles. Активен один, остальные на подхвате:
 #  - падение активного (FAIL_MAX проверок подряд) → переход на первый живой по приоритету;
 #  - возврат на более приоритетный: он должен быть жив и «здоров» RECOVER_SEC секунд подряд;
 #  - качество (QUALITY=yes): потери/задержка активного хуже порога QUALITY_FAILS проб подряд → переход на здоровый;
@@ -138,16 +138,27 @@ for t in $BACKUP ${TUNNELS_EXTRA:-}; do case " ${ROUTE_ONLY:-} " in *" $t "*) co
 N=${#TUNS[@]}
 ROLEF=$DD/awg-roles
 OPF=$FORCEF.operation
-reverse_pair(){
-  local old=$MAIN
-  MAIN=$BACKUP; BACKUP=$old
-  TUNS[0]=$MAIN; TUNS[1]=$BACKUP
-}
+BASE_ORDER=("${TUNS[@]}")
 has_pair(){ [ -n "$BACKUP" ] && [ "$MAIN" != "$BACKUP" ] && [ "${TUNS[1]:-}" = "$BACKUP" ]; }
-if [ -z "$ROUTE" ] && has_pair &&
-   { read -r role_pair < "$ROLEF"; } 2>/dev/null && [ "$role_pair" = "$BACKUP $MAIN" ]; then
-  reverse_pair
-fi
+use_order(){ TUNS=("$@"); MAIN=$1; BACKUP=$2; }
+load_order(){
+  local name seen=" "
+  local -a saved ordered=()
+  read -r -a saved < "$ROLEF" || return 1
+  # Старый файл задаёт только пару. Удалённые и выделенные маршрутам ALT
+  # пропускаем, новые добавляем с конца в порядке из awg.env.
+  for name in "${saved[@]}"; do
+    [[ $name =~ ^awg[a-z0-9]{1,10}$ && $seen != *" $name "* ]] || return 1
+    seen+="$name "
+    [[ " ${TUNS[*]} " != *" $name "* ]] || ordered+=("$name")
+  done
+  [[ $seen == *" $MAIN "* && $seen == *" $BACKUP "* ]] || return 1
+  for name in "${TUNS[@]}"; do
+    [[ $seen == *" $name "* ]] || ordered+=("$name")
+  done
+  use_order "${ordered[@]}"
+}
+if [ -z "$ROUTE" ] && has_pair && [ -f "$ROLEF" ]; then load_order; fi
 V6=0; [ "$LEAK_V6" = route ] && command -v ip6tables >/dev/null && V6=1
 RT=${ROUTE:+маршрут $ROUTE: }   # приставка к событиям и журналу дополнительного маршрута
 SYSNET=${AWG_SYSNET:-/sys/class/net}
@@ -617,6 +628,8 @@ restore_route(){
 
 apply_operation(){
   local operation=$1 target=$2 deadline=$3 new old old_force now
+  local left right expected a b persisted
+  local -a order words
   old=${TUNS[$idx]}
   if [ "$operation" = auto ]; then
     if rm -f -- "$FORCEF"; then
@@ -626,9 +639,59 @@ apply_operation(){
     fi
     return 1
   fi
-  if [ "$operation" = swap ]; then
+  if [ "$operation" = reorder ]; then
+    # Старый API сортировки ALT передаёт два полных списка: новый и ожидаемый.
+    read -r -a words <<< "$target"
+    if [ "${#words[@]}" -ne "$((2*N))" ] || [ "${words[*]:N}" != "${TUNS[*]}" ]; then
+      result="порядок туннелей изменился, обновите список"; return 1
+    fi
+    order=("${words[@]:0:N}")
+    persisted="${order[*]}"
+    if ! has_pair || [ "${order[0]}" != "$MAIN" ] || [ "${order[1]}" != "$BACKUP" ]; then
+      result="сортировка ALT не должна менять MAIN и BACKUP"; return 1
+    fi
+    local name
+    for name in "${TUNS[@]}"; do
+      [[ " $persisted " == *" $name "* ]] || { result="изменился состав туннелей"; return 1; }
+    done
+  elif [ "$operation" = swap ]; then
     has_pair || { result="для смены ролей требуется BACKUP в основном маршруте"; return 1; }
-    target=$BACKUP
+    if [ -z "$target" ]; then
+      left=$MAIN; right=$BACKUP
+    else
+      read -r left right expected <<< "$target"
+      if [ -n "$expected" ] && [ "$expected" != "${TUNS[*]}" ]; then
+        result="порядок туннелей изменился, обновите список"; return 1
+      fi
+    fi
+    if [ "$left" = "$right" ] || ! a=$(index_of "$left") || ! b=$(index_of "$right"); then
+      result="выберите два разных туннеля основного маршрута"; return 1
+    fi
+    order=("${TUNS[@]}")
+    order[a]=$right; order[b]=$left
+    persisted="${order[*]}"
+    if [ -z "$target" ] && [ "${order[*]:2}" = "${BASE_ORDER[*]:2}" ]; then
+      persisted="${order[0]} ${order[1]}"
+    fi
+  fi
+  if [ "$operation" = swap ] || [ "$operation" = reorder ]; then
+    if [ "${order[0]}" = "$MAIN" ]; then
+      # Перестановка резервов не меняет трафик, ручной выбор и состояние MAIN.
+      if ! operation_write "$ROLEF" "$persisted"; then
+        result="не удалось сохранить порядок резервов"; return 1
+      fi
+      local slot
+      for slot in "${!order[@]}"; do
+        [ "${order[$slot]}" = "$old" ] && idx=$slot
+        [ "${order[$slot]}" = "${TUNS[$slot]}" ] && continue
+        OKS[$slot]=0; QOK[$slot]=1; RDEAD[$slot]=0; RNEXT[$slot]=0
+      done
+      use_order "${order[@]}"
+      result="Порядок: $persisted"
+      ev reserve-swap "$result"
+      return 0
+    fi
+    target=${order[0]}
   elif [ "$operation" = switch ]; then
     case "$target" in main|основной) target=$MAIN;; backup|запасной) target=$BACKUP;; esac
   else
@@ -652,7 +715,7 @@ apply_operation(){
     return 1
   fi
   if [ "$operation" = swap ]; then
-    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$BACKUP $MAIN"; then
+    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$persisted"; then
       if [ -n "$old_force" ] && ! operation_write "$FORCEF" "$old_force"; then
         log "не удалось восстановить ручной выбор $old_force"
       fi
@@ -660,7 +723,7 @@ apply_operation(){
       result="не удалось сохранить роли MAIN и BACKUP"
       return 1
     fi
-    reverse_pair
+    use_order "${order[@]}"
     idx=0; forced=""
     result="MAIN: $MAIN · BACKUP: $BACKUP. Автовыбор включён."
     log "Смена ролей: $result"

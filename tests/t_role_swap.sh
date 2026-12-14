@@ -122,8 +122,36 @@ require "просроченная команда не меняет роли" gre
 require "повторная смена возвращает исходные роли" ctl swap
 require "исходная пара снова приоритетна" await_state 'TUNNELS="awgmain awgbackup awgalt1"'
 
+require "ручной выбор перед перестановкой резервов" ctl switch backup
+require "BACKUP ↔ ALT с проверкой исходного порядка" ctl swap awgbackup awgalt1 awgmain awgbackup awgalt1
+require "порядок резервов сохранён" grep -Fxq "awgmain awgalt1 awgbackup" "$DD/awg-roles"
+require "активный канал сохранился после смены его позиции" await_state ACTIVE=awgbackup
+require "ручной выбор сохранился" await_state FORCED=awgbackup
+require "перестановка резервов не меняет маршрут" grep -Fxq 'default dev awgbackup scope link metric 5' "$STUB/rt-178"
+require "устаревшая перестановка отклонена" reject ctl swap awgbackup awgalt1 awgmain awgbackup awgalt1
+require "одинаковые интерфейсы отклонены" reject ctl swap awgmain awgmain
+require "неизвестный интерфейс отклонён" reject ctl swap awgmain awgalt9
+stop_main
+touch "$STUB/links/awgalt2" "$STUB/up/awgalt2"
+printf 'TUNNELS_EXTRA="awgalt1 awgalt2"\n' >> "$DD/awg.env"
+start_main
+require "после рестарта новый ALT добавлен в конец" await_state 'TUNNELS="awgmain awgalt1 awgbackup awgalt2"'
+require "сортировка ALT" ctl reorder awgmain awgalt1 awgalt2 awgbackup awgmain awgalt1 awgbackup awgalt2
+require "сортировка сохранила pin" await_state FORCED=awgbackup
+require "сортировка не меняет состав" reject ctl reorder awgmain awgalt1 awgalt2 awgalt2 awgmain awgalt1 awgalt2 awgbackup
+require "сортировка не меняет MAIN" reject ctl reorder awgalt1 awgmain awgalt2 awgbackup awgmain awgalt1 awgalt2 awgbackup
+require "ALT ↔ MAIN" ctl swap awgalt2 awgmain
+require "порядок с новым MAIN" await_state 'TUNNELS="awgalt2 awgalt1 awgmain awgbackup"'
+require "активен новый MAIN" await_state ACTIVE=awgalt2
+require "смена MAIN сняла pin" await_state FORCED=
+require "дополнительный маршрут не изменился" await_state 'TUNNELS="awgalt1 awgbackup"' "$STATEF-us"
+stop_main
+printf 'TUNNELS_EXTRA=awgalt1\n' >> "$DD/awg.env"
+start_main
+require "после удаления ALT сохраняется относительный порядок" await_state 'TUNNELS="awgalt1 awgmain awgbackup"'
 stop_main
 printf 'ROUTE_ONLY=awgbackup\n' >> "$DD/awg.env"
 start_main
 require "основная цепочка без ROUTE_ONLY" await_state 'TUNNELS="awgmain awgalt1"'
 require "BACKUP, выделенный отдельному маршруту, отклонён" reject ctl swap
+require "явная перестановка с ROUTE_ONLY отклонена" reject ctl swap awgmain awgbackup
