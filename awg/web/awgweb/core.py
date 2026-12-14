@@ -256,20 +256,33 @@ def fmt_env(k, v):
     return "%s=%s" % (k, v)
 
 
-def tunnel_roles(e=None):
+def tunnel_order(e=None):
+    """Порядок основного маршрута. Старый файл пары дополняется новыми туннелями."""
     e = e or env()
     main, backup = e.get("MAIN") or "awgmain", e.get("BACKUP", "")
-    if (backup and main != backup and backup not in e.get("ROUTE_ONLY", "").split()
-            and read_file(os.path.join(DD, "awg-roles")).strip() == "%s %s" % (backup, main)):
-        return backup, main
-    return main, backup
+    only = e.get("ROUTE_ONLY", "").split()
+    eligible = [main] + [t for t in [backup] + e.get("TUNNELS_EXTRA", "").split() if t and t not in only]
+    first, newline, _ = read_file(os.path.join(DD, "awg-roles")).partition("\n")
+    saved = first.split() if newline else []
+    if (not backup or backup == main or backup in only or main not in saved or backup not in saved
+            or len(set(saved)) != len(saved) or not all(NAME_RE.fullmatch(t) for t in saved)):
+        return eligible
+    return [t for t in saved if t in eligible] + [t for t in eligible if t not in saved]
+
+
+def tunnel_roles(e=None):
+    e = e or env()
+    order = tunnel_order(e)
+    backup = e.get("BACKUP", "")
+    return order[0], order[1] if backup and backup in order else ""
 
 
 def tunnels(e=None):
     e = e or env()
-    t = [name for name in tunnel_roles(e) if name]
-    t += [x for x in e.get("TUNNELS_EXTRA", "").split() if x]
-    return t
+    order = tunnel_order(e)
+    # Отдельные маршруты остаются видны для управления профилями.
+    configured = [e.get("BACKUP")] + e.get("TUNNELS_EXTRA", "").split()
+    return order + [t for t in configured if t and t not in order]
 
 
 def conf_path(t, e=None):
