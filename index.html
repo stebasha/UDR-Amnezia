@@ -1153,7 +1153,7 @@ chmod 755 /data/awg/up.sh
 <span class="c">#                              таблица и метка PBR, своя цепочка туннелей — из route.d/ID.env (служба awg-failover-ID)</span>
 <span class="c"># IPv6 через туннель (#23, LEAK_V6=route, по желанию): IPv6 с меткой PBR — в таблицу PBR IPv6 на активный туннель,</span>
 <span class="c"># если у туннеля есть IPv6-адрес; иначе unreachable (устройство сразу переходит на IPv4). NAT66 на туннеле.</span>
-<span class="c"># Туннели по приоритету: MAIN, BACKUP, затем TUNNELS_EXTRA из awg.env. Активен один, остальные на подхвате:</span>
+<span class="c"># Туннели по приоритету: MAIN, BACKUP, затем TUNNELS_EXTRA из awg.env с учётом awg-roles. Активен один, остальные на подхвате:</span>
 <span class="c">#  - падение активного (FAIL_MAX проверок подряд) → переход на первый живой по приоритету;</span>
 <span class="c">#  - возврат на более приоритетный: он должен быть жив и «здоров» RECOVER_SEC секунд подряд;</span>
 <span class="c">#  - качество (QUALITY=yes): потери/задержка активного хуже порога QUALITY_FAILS проб подряд → переход на здоровый;</span>
@@ -1283,16 +1283,27 @@ for t in $BACKUP ${TUNNELS_EXTRA:-}; do case " ${ROUTE_ONLY:-} " in *" $t "*) co
 N=${#TUNS[@]}
 ROLEF=$DD/awg-roles
 OPF=$FORCEF.operation
-reverse_pair(){
-  local old=$MAIN
-  MAIN=$BACKUP; BACKUP=$old
-  TUNS[0]=$MAIN; TUNS[1]=$BACKUP
-}
+BASE_ORDER=("${TUNS[@]}")
 has_pair(){ [ -n "$BACKUP" ] &amp;&amp; [ "$MAIN" != "$BACKUP" ] &amp;&amp; [ "${TUNS[1]:-}" = "$BACKUP" ]; }
-if [ -z "$ROUTE" ] &amp;&amp; has_pair &amp;&amp;
-   { read -r role_pair &lt; "$ROLEF"; } 2&gt;/dev/null &amp;&amp; [ "$role_pair" = "$BACKUP $MAIN" ]; then
-  reverse_pair
-fi
+use_order(){ TUNS=("$@"); MAIN=$1; BACKUP=$2; }
+load_order(){
+  local name seen=" "
+  local -a saved ordered=()
+  read -r -a saved &lt; "$ROLEF" || return 1
+<span class="c">  # Старый файл задаёт только пару. Удалённые и выделенные маршрутам ALT</span>
+<span class="c">  # пропускаем, новые добавляем с конца в порядке из awg.env.</span>
+  for name in "${saved[@]}"; do
+    [[ $name =~ ^awg[a-z0-9]{1,10}$ &amp;&amp; $seen != *" $name "* ]] || return 1
+    seen+="$name "
+    [[ " ${TUNS[*]} " != *" $name "* ]] || ordered+=("$name")
+  done
+  [[ $seen == *" $MAIN "* &amp;&amp; $seen == *" $BACKUP "* ]] || return 1
+  for name in "${TUNS[@]}"; do
+    [[ $seen == *" $name "* ]] || ordered+=("$name")
+  done
+  use_order "${ordered[@]}"
+}
+if [ -z "$ROUTE" ] &amp;&amp; has_pair &amp;&amp; [ -f "$ROLEF" ]; then load_order; fi
 V6=0; [ "$LEAK_V6" = route ] &amp;&amp; command -v ip6tables &gt;/dev/null &amp;&amp; V6=1
 RT=${ROUTE:+маршрут $ROUTE: }   # приставка к событиям и журналу дополнительного маршрута
 SYSNET=${AWG_SYSNET:-/sys/class/net}
@@ -1762,6 +1773,8 @@ restore_route(){
 
 apply_operation(){
   local operation=$1 target=$2 deadline=$3 new old old_force now
+  local left right expected a b persisted
+  local -a order words
   old=${TUNS[$idx]}
   if [ "$operation" = auto ]; then
     if rm -f -- "$FORCEF"; then
@@ -1771,9 +1784,59 @@ apply_operation(){
     fi
     return 1
   fi
-  if [ "$operation" = swap ]; then
+  if [ "$operation" = reorder ]; then
+<span class="c">    # Старый API сортировки ALT передаёт два полных списка: новый и ожидаемый.</span>
+    read -r -a words &lt;&lt;&lt; "$target"
+    if [ "${#words[@]}" -ne "$((2*N))" ] || [ "${words[*]:N}" != "${TUNS[*]}" ]; then
+      result="порядок туннелей изменился, обновите список"; return 1
+    fi
+    order=("${words[@]:0:N}")
+    persisted="${order[*]}"
+    if ! has_pair || [ "${order[0]}" != "$MAIN" ] || [ "${order[1]}" != "$BACKUP" ]; then
+      result="сортировка ALT не должна менять MAIN и BACKUP"; return 1
+    fi
+    local name
+    for name in "${TUNS[@]}"; do
+      [[ " $persisted " == *" $name "* ]] || { result="изменился состав туннелей"; return 1; }
+    done
+  elif [ "$operation" = swap ]; then
     has_pair || { result="для смены ролей требуется BACKUP в основном маршруте"; return 1; }
-    target=$BACKUP
+    if [ -z "$target" ]; then
+      left=$MAIN; right=$BACKUP
+    else
+      read -r left right expected &lt;&lt;&lt; "$target"
+      if [ -n "$expected" ] &amp;&amp; [ "$expected" != "${TUNS[*]}" ]; then
+        result="порядок туннелей изменился, обновите список"; return 1
+      fi
+    fi
+    if [ "$left" = "$right" ] || ! a=$(index_of "$left") || ! b=$(index_of "$right"); then
+      result="выберите два разных туннеля основного маршрута"; return 1
+    fi
+    order=("${TUNS[@]}")
+    order[a]=$right; order[b]=$left
+    persisted="${order[*]}"
+    if [ -z "$target" ] &amp;&amp; [ "${order[*]:2}" = "${BASE_ORDER[*]:2}" ]; then
+      persisted="${order[0]} ${order[1]}"
+    fi
+  fi
+  if [ "$operation" = swap ] || [ "$operation" = reorder ]; then
+    if [ "${order[0]}" = "$MAIN" ]; then
+<span class="c">      # Перестановка резервов не меняет трафик, ручной выбор и состояние MAIN.</span>
+      if ! operation_write "$ROLEF" "$persisted"; then
+        result="не удалось сохранить порядок резервов"; return 1
+      fi
+      local slot
+      for slot in "${!order[@]}"; do
+        [ "${order[$slot]}" = "$old" ] &amp;&amp; idx=$slot
+        [ "${order[$slot]}" = "${TUNS[$slot]}" ] &amp;&amp; continue
+        OKS[$slot]=0; QOK[$slot]=1; RDEAD[$slot]=0; RNEXT[$slot]=0
+      done
+      use_order "${order[@]}"
+      result="Порядок: $persisted"
+      ev reserve-swap "$result"
+      return 0
+    fi
+    target=${order[0]}
   elif [ "$operation" = switch ]; then
     case "$target" in main|основной) target=$MAIN;; backup|запасной) target=$BACKUP;; esac
   else
@@ -1797,7 +1860,7 @@ apply_operation(){
     return 1
   fi
   if [ "$operation" = swap ]; then
-    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$BACKUP $MAIN"; then
+    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$persisted"; then
       if [ -n "$old_force" ] &amp;&amp; ! operation_write "$FORCEF" "$old_force"; then
         log "не удалось восстановить ручной выбор $old_force"
       fi
@@ -1805,7 +1868,7 @@ apply_operation(){
       result="не удалось сохранить роли MAIN и BACKUP"
       return 1
     fi
-    reverse_pair
+    use_order "${order[@]}"
     idx=0; forced=""
     result="MAIN: $MAIN · BACKUP: $BACKUP. Автовыбор включён."
     log "Смена ролей: $result"
@@ -2023,7 +2086,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 882 строк">Показать целиком · 882 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 945 строк">Показать целиком · 945 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR
@@ -3111,7 +3174,7 @@ LASTREP=$DD/notify.lastreport
 [ -r "$DD/awg.env" ] &amp;&amp; . "$DD/awg.env"
 [ -r "$DD/telegram.env" ] &amp;&amp; . "$DD/telegram.env"
 TABLE=${TABLE:-0}; MAIN=${MAIN:-awgmain}; BACKUP=${BACKUP:-}; TUNS="$MAIN${BACKUP:+ $BACKUP}${TUNNELS_EXTRA:+ $TUNNELS_EXTRA}"
-CONFIG_MAIN=$MAIN; CONFIG_BACKUP=$BACKUP
+CONFIG_MAIN=$MAIN; CONFIG_BACKUP=$BACKUP; CONFIG_TUNS=$TUNS
 REPORT_TIME=${REPORT_TIME:-0900}   # время суточного отчёта ЧЧММ по часам роутера (можно задать в telegram.env)
 H=$(hostname)
 
@@ -3122,12 +3185,25 @@ send() { "$DD/notify.sh" --html "$1" &gt;/dev/null 2&gt;&amp;1; }
 hum()  { awk -v b="$1" 'BEGIN{split("B KB MB GB TB",u," "); i=1; while(b&gt;=1024&amp;&amp;i&lt;5){b/=1024;i++}; f=(i==1?"%d %s":"%.1f %s"); printf f, b, u[i]}'; }
 cnt()  { cat "/sys/class/net/$1/statistics/$2_bytes" 2&gt;/dev/null || echo 0; }
 load_roles() {
-  local pair
-  MAIN=$CONFIG_MAIN; BACKUP=$CONFIG_BACKUP
-  if [ -n "$BACKUP" ] &amp;&amp; [ "$MAIN" != "$BACKUP" ] &amp;&amp; [[ " ${ROUTE_ONLY:-} " != *" $BACKUP "* ]] &amp;&amp;
-     { read -r pair &lt; "$DD/awg-roles"; } 2&gt;/dev/null &amp;&amp; [ "$pair" = "$BACKUP $MAIN" ]; then
-    MAIN=$CONFIG_BACKUP; BACKUP=$CONFIG_MAIN
-  fi
+  MAIN=$CONFIG_MAIN; BACKUP=$CONFIG_BACKUP; TUNS=$CONFIG_TUNS
+  local t seen="" ordered=""
+  local -a saved
+  [ -n "$BACKUP" ] &amp;&amp; [ "$MAIN" != "$BACKUP" ] || return 0
+  if [[ " ${ROUTE_ONLY:-} " = *" $BACKUP "* ]]; then BACKUP=""; return 0; fi
+  { read -r -a saved &lt; "$DD/awg-roles"; } 2&gt;/dev/null || return 0
+  for t in "${saved[@]}"; do
+    [[ $t =~ ^awg[a-z0-9]{1,10}$ &amp;&amp; " $seen " != *" $t "* ]] || return 0
+    seen="$seen $t"
+    if [[ " $TUNS " = *" $t "* &amp;&amp; " ${ROUTE_ONLY:-} " != *" $t "* ]]; then
+      ordered="${ordered:+$ordered }$t"
+    fi
+  done
+  [[ " $ordered " = *" $MAIN "* &amp;&amp; " $ordered " = *" $BACKUP "* ]] || return 0
+  for t in $TUNS; do
+    [[ " $ordered " = *" $t "* ]] || ordered="$ordered $t"
+  done
+  TUNS=$ordered
+  read -r MAIN BACKUP _ &lt;&lt;&lt; "$ordered"
 }
 hs_age() {
   local ts
@@ -3178,6 +3254,7 @@ health() {   # $1=active $2=возраст handshake основного $3=за�
 }
 snapshot() {
   local a t; a=$(active)
+  load_roles
   echo "Активный канал : $a"
   for t in $TUNS; do printf '%-14s : handshake %s\n' "$t" "$(fa "$(hs_age "$t")")"; done
   echo "Внешний IP     : $(extip "$a")"
@@ -3320,7 +3397,7 @@ monitor() {
     load_roles
     if [ -n "$BACKUP" ]; then
       a=$(hs_age "$BACKUP"); bad=0; { [ "$a" -lt 0 ] || [ "$a" -gt 300 ]; } &amp;&amp; bad=1
-      chk backup "$bad" "⚠️ Запасной канал потерян: при падении основного переключаться некуда" "✅ Запасной канал восстановлен"
+      chk backup "$bad" "⚠️ Запасной канал $BACKUP не отвечает" "✅ Запасной канал $BACKUP восстановлен"
     fi
     a=$(hs_age "$MAIN"); bad=0; { [ "$a" -lt 0 ] || [ "$a" -gt 300 ]; } &amp;&amp; bad=1
     chk main "$bad" "⚠️ $MAIN: handshake старше 5 минут" "✅ $MAIN: handshake в норме"
@@ -3355,7 +3432,7 @@ case "${1:-daemon}" in
   *)      echo "использование: $0 [daemon|report|test]"; exit 1 ;;
 esac
 EOF
-chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 261 строк">Показать целиком · 261 строк</button></figure>
+chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 275 строк">Показать целиком · 275 строк</button></figure>
   </div></div>
 
   <div class="step"><div class="sn">10.4</div><div class="sb">

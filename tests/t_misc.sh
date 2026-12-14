@@ -38,7 +38,10 @@ ck "нет шаблона «iptables -C … || iptables -A/-I»" '! grep -n -E "
 S=$T/st; mkdir -p "$S/dd" "$S/sys" "$S/run"
 cp "$COMP"/*.sh "$COMP"/*.service "$S/dd/" 2>/dev/null; cp "$H/stubs5/awg" "$S/dd/awg"
 printf 'TABLE=178\nMARK=0x6a0000/0x7e0000\nMAIN=awgmain\nWANIF=eth3\n' > "$S/dd/awg.env"; echo awg-self > "$S/dd/.units"
+printf '%s\n' '6101: from 192.0.2.0/24 fwmark 0x6a0000/0x7e0000 lookup 178.wgclt1' \
+  '32505: from all fwmark 0x6a0000/0x7e0000 lookup 178.wgclt1' > "$STUB/rules"
 out=$(PATH="$H/stubs5:$PATH" DD=$S/dd SYSD=$S/sys AWG_RUN=$S/run NO_COLOR=1 timeout 120 bash "$S/dd/selftest.sh" 2>&1)
+ck "selftest: правило подсети не дублирует общее" 'echo "$out" | grep -q "правило PBR fwmark 0x6a0000: одно"'
 ck "selftest: выключенные guard/subnets/metrics не в WARN" '! echo "$out" | grep -qE "awg-(guard|subnets|metrics) (установлен|: нет)"'
 ck "selftest: включённая по .units служба проверяется" 'echo "$out" | grep -q "awg-self установлен, но не запущен"'
 ck "selftest: без LEAK_GUARD защита считается выключенной, не FAIL" 'echo "$out" | grep -q "awg-guard) выключена" && ! echo "$out" | grep -q "не применена"'

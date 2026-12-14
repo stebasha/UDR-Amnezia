@@ -60,8 +60,11 @@ sec "PBR и kill switch"
 # UniFi мог пересоздать профиль-«рельсу» с другой меткой/таблицей; сторож тогда держит устаревшее правило
 dr=$(ip -4 rule show | awk -v r="${RAIL_IF:-wgclt1}" -v want="$MARK ${TABLE}.${RAIL_IF:-wgclt1}" '/fwmark/ && $0 ~ ("lookup [0-9]+\\." r "[[:space:]]*$") {for(i=1;i<=NF;i++){ if($i=="fwmark") m=$(i+1); if($i=="lookup") t=$(i+1)} if (m" "t != want) {print m, t; exit}}')
 [ -n "$dr" ] && F "правило PBR профиля ${RAIL_IF:-wgclt1} теперь «$dr», а в awg.env MARK=$MARK TABLE=$TABLE: устройства под PBR идут не туда" "$DD/install.sh → Компоненты → Туннели → Заново определить PBR"
-n=$(ip rule show 2>/dev/null | grep -c "fwmark ${MARK%%/*}")
-[ "$n" = 1 ] && P "правило PBR fwmark ${MARK%%/*}: одно" || W "правил fwmark ${MARK%%/*}: $n (ожидается 1)" "ip rule show; $DD/install.sh → Компоненты → PBR"
+n=$(ip rule show 2>/dev/null | awk -v mark="${MARK%%/*}" '
+  /from all / {for (i=1;i<NF;i++) if ($i=="fwmark") {
+    split($(i+1), parts, "/"); if (parts[1]==mark) n++
+  }} END {print n+0}')
+[ "$n" = 1 ] && P "правило PBR fwmark ${MARK%%/*}: одно" || W "общих правил fwmark ${MARK%%/*}: $n (ожидается 1)" "ip rule show; $DD/install.sh → Компоненты → PBR"
 tb=$(ip route show table "$TABLE" 2>/dev/null)
 ac=$(echo "$tb" | awk '$1=="default"{for(i=1;i<=NF;i++) if($i=="dev" && $(i+1) ~ /^awg/){print $(i+1); exit}}')
 [ -n "$ac" ] && P "в таблице $TABLE активный туннель: $ac" || F "в таблице $TABLE нет маршрута на туннель" "systemctl restart awg-failover"
