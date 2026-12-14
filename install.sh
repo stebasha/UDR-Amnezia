@@ -26,7 +26,7 @@
 #         --uninstall       удалить
 #         --help
 # ============================================================================
-INSTALLER_VERSION=1.14.1
+INSTALLER_VERSION=1.15.0
 # Канал обновлений (#8), запоминается в $DD/.channel (install.sh --update и панель обновляются оттуда же):
 #   stable — последний релиз GitHub: архив с SHA256SUMS, сумма проверяется (по умолчанию);
 #   beta   — ветка main (то, что уже влито, но ещё не выпущено релизом);
@@ -1397,6 +1397,11 @@ remove_extra_tunnel(){
   choose a "Какой туннель убрать?" "${opts[@]}" "Отмена"
   [ "$a" -gt ${#opts[@]} ] && return 0
   t=${opts[$((a-1))]}
+  local primary secondary rest
+  if { read -r primary secondary rest < "$DD/awg-roles"; } 2>/dev/null &&
+     { [ "$t" = "$primary" ] || [ "$t" = "$secondary" ]; }; then
+    info "Сначала освободите роль MAIN или BACKUP у $t"; return 1
+  fi
   env_set TUNNELS_EXTRA "\"$(echo " $cur " | sed "s/ $t / /" | xargs)\""
   svc_active awg-failover && { systemctl restart awg-failover; sleep 3; }
   ip link del "$t" 2>/dev/null; "$DD/failover.sh" forget "$t"

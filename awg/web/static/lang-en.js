@@ -2,6 +2,12 @@
 'use strict';
 window.AWG_EN = {
   s: {
+ "Первый туннель": "First tunnel",
+ "Второй туннель": "Second tunnel",
+ "Новый порядок": "New priority order",
+ "Выберите два разных туннеля.": "Select two different tunnels.",
+ "Новый MAIN будет проверен и сразу включён. Ручной выбор будет снят.": "The new MAIN will be checked and activated immediately. Manual selection will be cleared.",
+ "Активный канал и ручной выбор сохранятся.": "The active tunnel and manual selection will be preserved.",
  "байт": "bytes",
  "Если из туннеля за проход (5 с) пришло столько данных, канал жив без отдельного запроса HTTPS. 0 — проверять всегда.": "If this much data came from the tunnel during a pass (5 s), the channel is alive without a separate HTTPS request. 0 — always check.",
  "Даже при живом трафике настоящая проверка HTTPS — не реже этого.": "Even with live traffic, a real HTTPS check runs at least this often.",

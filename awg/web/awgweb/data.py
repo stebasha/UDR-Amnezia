@@ -376,7 +376,8 @@ def tunnel_info(t, e, st, active, hsm=None):
     else:
         status = "standby"
     return {
-        "name": t, "label": labels().get(t, ""), "role": role, "status": status, "exists": up,
+        "name": t, "label": labels().get(t, ""), "role": role, "removable": role == "extra" and t in e.get("TUNNELS_EXTRA", "").split(),
+        "status": status, "exists": up,
         "handshake": hs, "endpoint": ep, "address": xinfo.get("addr", "") if xr else conf_get(text, "Address"),
         "mtu": read_file("%s/%s/mtu" % (SYSNET, t)).strip() or conf_get(text, "MTU"),
         "proto": ("VLESS" + (" · " + xinfo["security"].capitalize() if xinfo.get("security") not in (None, "", "none") else "")) if xr else proto_of(text),
@@ -461,7 +462,8 @@ def overview():
     return {
         "host": socket.gethostname(), "version": read_file(os.path.join(DD, "VERSION")).strip() or VERSION, "panel": VERSION,
         "time": now(), "uptime": up, "load": load, "mem": mem, "level": level, "alerts": alerts,
-        "active": active, "wan_fallback": fallback, "forced": st.get("FORCED", ""), "can_swap": can_swap, "tunnels": tl, "services": services,
+        "active": active, "wan_fallback": fallback, "forced": st.get("FORCED", ""), "can_swap": can_swap,
+        "swap_order": tunnel_order(e) if can_swap else [], "tunnels": tl, "services": services,
         "pbr": {"table": table, "mark": e.get("MARK", ""), "rail": e.get("RAIL_IF", ""), "routes": tb.strip().splitlines(),
                 "killswitch": "blackhole" in tb, "subnets": e.get("EXTRA_SUBNETS", "")},
         "wan": {"if": wan, "ip": if_ipv4(wan) if wan else ""},

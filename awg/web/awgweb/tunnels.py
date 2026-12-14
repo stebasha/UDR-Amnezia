@@ -73,19 +73,6 @@ def api_tunnel_export(h, d):
     return {"name": t, "filename": t + ".conf", "text": read_file(conf_path(t))}
 
 
-def api_tunnel_order(h, d):
-    e = env()
-    cur = e.get("TUNNELS_EXTRA", "").split()
-    new = [str(x) for x in (d.get("extra") or [])]
-    if sorted(new) != sorted(cur):
-        raise ValueError("порядок должен содержать те же дополнительные туннели")
-    with LOCK:
-        env_set({"TUNNELS_EXTRA": " ".join(new)})
-        if svc_active("awg-failover"):
-            run(["systemctl", "restart", "awg-failover"], timeout=60)
-    h.act("tunnel-order", new)
-    return {"ok": True, "msg": "порядок сохранён, сторож перезапущен"}
-
 
 # ======================================================================= маршруты (#22): разные туннели для разных профилей PBR
 ROUTE_ID_RE = re.compile(r"^[a-z][a-z0-9]{0,11}$")
