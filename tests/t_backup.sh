@@ -95,6 +95,46 @@ ck "timer: еженедельно, юниты в systemd" 'grep -q "^OnCalendar=
 conf no 7 no "" "$T/vps/bk" 14 no
 "$B" timer >/dev/null
 ck "timer: выключено — юниты убраны" '[ ! -e "$SYSD/awg-backup.timer" ] && [ ! -e "$SYSD/awg-backup.service" ]'
+# Ошибки файловых операций подставляем только для указанных путей и фаз.
+export REAL_TAR REAL_OPENSSL REAL_DATE
+REAL_TAR=$(command -v tar); REAL_OPENSSL=$(command -v openssl); REAL_DATE=$(command -v date)
+cat > "$T/bin/tar" <<'S'
+#!/bin/bash
+case "$1:$2" in
+  czf:*/.pre-restore.*)
+    if [ -e "$STUB/pre-write-fails" ]; then printf partial > "$2"; exit 1; fi;;
+  tzf:*/.pre-restore.*)
+    if [ -e "$STUB/pre-read-fails" ]; then exit 1; fi;;
+  xzf:*/.bk-restore.*/input.tgz)
+    if [ -e "$STUB/extract-fails" ]; then
+      "$REAL_TAR" "$@" awg.env
+      exit 1
+    fi;;
+esac
+exec "$REAL_TAR" "$@"
+S
+cat > "$T/bin/openssl" <<'S'
+#!/bin/bash
+if [ "${2:-}" = -d ] && [ -e "$STUB/copy-decrypt-fails" ]; then exit 1; fi
+exec "$REAL_OPENSSL" "$@"
+S
+cat > "$T/bin/date" <<'S'
+#!/bin/bash
+if [ "$1" = '+%Y%m%d-%H%M%S' ] && [ -s "$STUB/backup-time" ]; then cat "$STUB/backup-time"; exit; fi
+exec "$REAL_DATE" "$@"
+S
+chmod 755 "$T/bin/tar" "$T/bin/openssl" "$T/bin/date"
+conf no 1 no "" "$T/vps/bk" 14 no
+printf '20000101-000000\n' > "$STUB/backup-time"
+"$B" auto >/dev/null 2>&1
+good=$DD/backups/awg-auto-20000101-000000.tgz.enc
+saved_hash=$(sha256sum < "$good")
+touch "$STUB/copy-decrypt-fails"
+ck "при ошибке проверки новая копия с тем же именем не заменяет последнюю хорошую" '! "$B" auto > "$T/auto-error" 2>&1 && [ "$(last)" = FAIL ] && [ "$(sha256sum < "$good")" = "$saved_hash" ] && [ -n "$saved_hash" ]'
+printf '20000102-000000\n' > "$STUB/backup-time"
+ck "при ошибке проверки другая новая копия не публикуется и ротации нет" '! "$B" auto >/dev/null 2>&1 && [ -s "$good" ] && [ ! -e "$DD/backups/awg-auto-20000102-000000.tgz.enc" ]'
+rm -f "$STUB/copy-decrypt-fails" "$STUB/backup-time"
+
 # --- восстановление: в копии только обычные файлы с именами из набора (ссылка или «../» вывели бы запись за пределы $DD)
 E=$T/evil; mkdir -p "$E/src/web" "$T/outside"
 printf 'MAIN=awgmain\n' > "$E/src/awg.env"; printf '{}' > "$E/src/web/labels.json"
@@ -104,6 +144,19 @@ ln -s "$T/outside" "$E/src/lnk"; ( cd "$E/src" && tar czf "$E/link.tgz" awg.env 
 cp "$DD/awg.env" "$E/awg.env.before"
 ck "восстановление: копия со ссылкой отклонена, ничего не распаковано" '! "$B" restore "$E/link.tgz" >/dev/null 2>&1 && [ ! -e "$DD/lnk" ] && cmp -s "$DD/awg.env" "$E/awg.env.before"'
 ck "восстановление: копия с «../» отклонена" '! "$B" restore "$E/dots.tgz" >/dev/null 2>&1 && [ ! -e "$T/escaped.json" ] && [ ! -e "$DD/../escaped.json" ]'
+touch "$STUB/extract-fails"
+ck "ошибка частичной распаковки не изменяет живые настройки" '! "$B" restore "$E/good.tgz" > "$T/restore-error" 2>&1 && grep -q "ошибка распаковки" "$T/restore-error" && cmp -s "$DD/awg.env" "$E/awg.env.before" && [ ! -e "$DD/web/labels.json" ]'
+rm -f "$STUB/extract-fails"
+for flag in pre-write-fails pre-read-fails; do
+  touch "$STUB/$flag"
+  ck "сбой подготовки снапшота ($flag) останавливает восстановление" '! "$B" restore "$E/good.tgz" > "$T/restore-error" 2>&1 && grep -q "не удалось сохранить проверенную копию" "$T/restore-error" && cmp -s "$DD/awg.env" "$E/awg.env.before" && [ ! -e "$DD/web/labels.json" ] && ! compgen -G "$DD/backups/pre-restore-*.tgz"'
+  rm -f "$STUB/$flag"
+done
+ck "временные файлы и каталоги после неудачи удалены" '! compgen -G "$DD/.bk-restore.*" && ! compgen -G "$DD/backups/.pre-restore.*"'
 ck "восстановление: обычная копия принимается" '"$B" restore "$E/good.tgz" >/dev/null 2>&1 && [ -f "$DD/web/labels.json" ] && grep -qx "MAIN=awgmain" "$DD/awg.env"'
+pre=$(find "$DD/backups" -maxdepth 1 -name 'pre-restore-*.tgz' -print -quit)
+ck "снапшот успешного восстановления содержит прежние настройки" '[ -n "$pre" ] && tar xOzf "$pre" awg.env | cmp -s - "$E/awg.env.before"'
+mkdir "$T/empty"
+ck "восстановление на чистой установке" 'DD="$T/empty" "$B" restore "$E/good.tgz" >/dev/null 2>&1 && grep -qx "MAIN=awgmain" "$T/empty/awg.env"'
 echo "== backup: ошибок $fails"
 [ $fails = 0 ]

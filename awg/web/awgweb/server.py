@@ -365,6 +365,8 @@ def make_cert(ip=None):
 
 def serve():
     c = conf()
+    if c["WEB_TLS"] not in ("yes", "no"):
+        sys.exit("WEB_TLS: допустимы только yes (HTTPS) и no (HTTP)")
     bind = c["WEB_BIND"]
     if bind == "auto":
         # после перезагрузки br0 может получить адрес позже службы: ждём до 3 минут, а не слушаем localhost
@@ -390,20 +392,24 @@ def serve():
                 warn = "сертификат %s не подошёл (%s), используется самоподписанный" % (crt, ex)
                 crt, key, mode = CERT_F, KEY_F, "self"
         if mode == "self" and not (os.path.exists(CERT_F) and os.path.exists(KEY_F)):
-            make_cert(bind if bind != "0.0.0.0" else None)
-        if os.path.exists(crt) and os.path.exists(key):
+            rc, _ = make_cert(bind if bind != "0.0.0.0" else None)
+            if rc != 0:
+                httpd.server_close()
+                sys.exit("WEB_TLS=yes: не удалось создать сертификат HTTPS (проверьте openssl и права на каталог панели)")
+        try:
             if mode == "self":
                 ctx.load_cert_chain(crt, key)
-            httpd.cert_info, httpd.cert_mode, httpd.cert_warn = cert_info(crt), mode, warn
-            httpd.cert_names = tuple(n.lower() for n in (httpd.cert_info or {}).get("names", []) if not n[0].isdigit())
-            if warn:
-                sys.stderr.write(warn + "\n")
-            CertWatch(ctx, crt, key).start()
             # рукопожатие TLS — в потоке запроса, а не в accept(): медленный клиент не блокирует панель
             httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
-            httpd.tls = True
-        else:
-            sys.stderr.write("нет сертификата и openssl: панель работает по HTTP (только в LAN)\n")
+        except (OSError, ValueError):
+            httpd.server_close()
+            sys.exit("WEB_TLS=yes: не удалось настроить HTTPS (проверьте сертификат и ключ панели)")
+        httpd.tls = True
+        httpd.cert_info, httpd.cert_mode, httpd.cert_warn = cert_info(crt), mode, warn
+        httpd.cert_names = tuple(n.lower() for n in (httpd.cert_info or {}).get("names", []) if not n[0].isdigit())
+        if warn:
+            sys.stderr.write(warn + "\n")
+        CertWatch(ctx, crt, key).start()
     SAMPLER.start()
     threading.Thread(target=recovery_monitor, daemon=True).start()
 

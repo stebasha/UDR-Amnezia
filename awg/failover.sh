@@ -8,7 +8,7 @@
 #                              таблица и метка PBR, своя цепочка туннелей — из route.d/ID.env (служба awg-failover-ID)
 # IPv6 через туннель (#23, LEAK_V6=route, по желанию): IPv6 с меткой PBR — в таблицу PBR IPv6 на активный туннель,
 # если у туннеля есть IPv6-адрес; иначе unreachable (устройство сразу переходит на IPv4). NAT66 на туннеле.
-# Туннели по приоритету: MAIN, BACKUP, затем TUNNELS_EXTRA из awg.env. Активен один, остальные на подхвате:
+# Туннели по приоритету: MAIN, BACKUP, затем TUNNELS_EXTRA из awg.env с учётом awg-roles. Активен один, остальные на подхвате:
 #  - падение активного (FAIL_MAX проверок подряд) → переход на первый живой по приоритету;
 #  - возврат на более приоритетный: он должен быть жив и «здоров» RECOVER_SEC секунд подряд;
 #  - качество (QUALITY=yes): потери/задержка активного хуже порога QUALITY_FAILS проб подряд → переход на здоровый;
@@ -138,16 +138,27 @@ for t in $BACKUP ${TUNNELS_EXTRA:-}; do case " ${ROUTE_ONLY:-} " in *" $t "*) co
 N=${#TUNS[@]}
 ROLEF=$DD/awg-roles
 OPF=$FORCEF.operation
-reverse_pair(){
-  local old=$MAIN
-  MAIN=$BACKUP; BACKUP=$old
-  TUNS[0]=$MAIN; TUNS[1]=$BACKUP
-}
+BASE_ORDER=("${TUNS[@]}")
 has_pair(){ [ -n "$BACKUP" ] && [ "$MAIN" != "$BACKUP" ] && [ "${TUNS[1]:-}" = "$BACKUP" ]; }
-if [ -z "$ROUTE" ] && has_pair &&
-   { read -r role_pair < "$ROLEF"; } 2>/dev/null && [ "$role_pair" = "$BACKUP $MAIN" ]; then
-  reverse_pair
-fi
+use_order(){ TUNS=("$@"); MAIN=$1; BACKUP=$2; }
+load_order(){
+  local name seen=" "
+  local -a saved ordered=()
+  read -r -a saved < "$ROLEF" || return 1
+  # Старый файл задаёт только пару. Удалённые и выделенные маршрутам ALT
+  # пропускаем, новые добавляем с конца в порядке из awg.env.
+  for name in "${saved[@]}"; do
+    [[ $name =~ ^awg[a-z0-9]{1,10}$ && $seen != *" $name "* ]] || return 1
+    seen+="$name "
+    [[ " ${TUNS[*]} " != *" $name "* ]] || ordered+=("$name")
+  done
+  [[ $seen == *" $MAIN "* && $seen == *" $BACKUP "* ]] || return 1
+  for name in "${TUNS[@]}"; do
+    [[ $seen == *" $name "* ]] || ordered+=("$name")
+  done
+  use_order "${ordered[@]}"
+}
+if [ -z "$ROUTE" ] && has_pair && [ -f "$ROLEF" ]; then load_order; fi
 V6=0; [ "$LEAK_V6" = route ] && command -v ip6tables >/dev/null && V6=1
 RT=${ROUTE:+маршрут $ROUTE: }   # приставка к событиям и журналу дополнительного маршрута
 SYSNET=${AWG_SYSNET:-/sys/class/net}
@@ -263,12 +274,51 @@ probe(){
   return 1
 }
 
-declare -A FWR
+declare -A FWR PBR_WARNED
+pbr_rule_status(){  # 0 — правило найдено; 1 — отсутствует; 2 — конфликт с чужим правилом
+  local p from src selector mark action table tail ownmark ownmask mask
+  local pattern='^(0x[0-9a-fA-F]{1,8})(/(0x[0-9a-fA-F]{1,8}))?$'
+  [[ $PRIO =~ ^[0-9]{1,10}$ && $MARK =~ $pattern ]] || return 2
+  ownmark=${BASH_REMATCH[1]}; ownmask=${BASH_REMATCH[3]:-0xffffffff}
+  while read -r p from src selector mark action table tail; do
+    [[ $from/$src/$selector/$action = from/all/fwmark/lookup && $p =~ ^[0-9]{1,10}:$ ]] || continue
+    [[ $mark =~ $pattern ]] || continue
+    mark=${BASH_REMATCH[1]}; mask=${BASH_REMATCH[3]:-0xffffffff}
+    if [ "${table%%.*}" = "$TABLE" ]; then
+      if (( ownmark == mark && ownmask == mask )) && [[ -z $tail || $tail =~ ^proto[[:space:]][^[:space:]]+$ ]]; then
+        return 0
+      fi
+    elif (( 10#${p%:} <= 10#$PRIO && ((ownmark ^ mark) & ownmask & mask) == 0 )); then
+      return 2
+    fi
+  done <<< "$1"
+  return 1
+}
+pbr_rule_ensure(){
+  local family=$1 rules status
+  if [ "$family" = -4 ]; then
+    rules=$(ip rule show 2>/dev/null) || return 1
+  else
+    rules=$(ip -6 rule show 2>/dev/null) || return 1
+  fi
+  pbr_rule_status "$rules"; status=$?
+  if [ "$status" = 2 ]; then
+    if [ -z "${PBR_WARNED[$family]:-}" ]; then
+      log "конфликт PBR IPv${family#-}: проверьте метку, приоритет $PRIO и таблицу $TABLE"
+      PBR_WARNED[$family]=1
+    fi
+    return 1
+  fi
+  unset 'PBR_WARNED[$family]'
+  [ "$status" = 0 ] && return 0
+  ip "$family" rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null ||
+    { [ "$family" = -4 ] && ip -4 rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO"; }
+}
 prepare(){
   # Каждая таблица читается один раз за проход (3 вызова iptables вместо ~25): меньше спора за блокировку xtables
   # с UniFi. Если снимок не получен — в этот проход ничего не меняем. Правило, которого нет в снимке,
   # перепроверяется точным «iptables -C» и добавляется, только если его действительно нет.
-  local i t r rules now l sec="" ok=0
+  local i t r now l sec="" ok=0
   declare -A S
   # Снимок цепочек — общий для сторожей основного и дополнительных маршрутов: если другой сторож прочитал их меньше
   # INTERVAL секунд назад, берём его снимок (файл в /run, читает сам bash) вместо трёх вызовов iptables. Устаревшая
@@ -298,15 +348,13 @@ prepare(){
     done <<< "${FWR[$i]}"
   done
   # правило PBR (если UniFi его потерял) добавляем со своей меткой proto 99: так удаление отличит его от правила UniFi
-  rules=$(ip rule show 2>/dev/null)
-  [[ $rules == *"fwmark $MARK"* ]] || ip rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null \
-    || ip rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO"
+  pbr_rule_ensure -4
   [ "$V6" = 1 ] && prepare6
   return 0
 }
 prepare6(){  # IPv6 через туннель (#23): правило PBR IPv6 и NAT66/MSS/FORWARD для каждого туннеля
   local i t r S6
-  ip -6 rule show 2>/dev/null | grep -q "fwmark $MARK" || ip -6 rule add fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null
+  pbr_rule_ensure -6
   for t in nat mangle filter; do
     if [ "$t" = nat ]; then S6=$(ip6tables -t nat -S POSTROUTING 2>/dev/null) || continue
     else S6=$(ip6tables -t "$t" -S FORWARD 2>/dev/null) || continue; fi
@@ -371,22 +419,24 @@ route_ok(){  # таблица PBR уже такая, как нужно: марш
   [ $ok_a = 1 ] && [ $ok_b = 1 ]
 }
 set_active(){
-  local a=${TUNS[$1]} j rc=0
+  local a=${TUNS[$1]} j
   # интерфейса ещё нет (старт до up.sh): маршрут не ставим, остаётся blackhole; цикл поставит его, когда туннель поднимется
   # в обычном проходе таблица уже верная — одно чтение вместо трёх изменений
   if ! { link_up "$a" && route_ok "$a"; }; then
-    link_up "$a" && ip route replace default dev "$a" metric $METRIC table "$TABLE"
+    ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null || return 1
+    if link_up "$a"; then
+      ip route replace default dev "$a" metric $METRIC table "$TABLE" || return 1
+    fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] && ip route del default dev "$j" table "$TABLE" 2>/dev/null; done
-    ip route replace blackhole default metric 200 table "$TABLE" 2>/dev/null
   fi
   if [ "$V6" = 1 ]; then
-    if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null || rc=1
+    # Сначала защитный маршрут. При ошибке установки нового туннеля прежний маршрут не удаляем.
+    ip -6 route replace unreachable default metric 200 table "$TABLE" 2>/dev/null || return 1
+    if link_up "$a" && has_v6 "$a"; then ip -6 route replace default dev "$a" metric $METRIC table "$TABLE" 2>/dev/null || return 1
     else ip -6 route del default metric $METRIC table "$TABLE" 2>/dev/null; fi
     for j in "${TUNS[@]}"; do [ "$j" != "$a" ] && ip -6 route del default dev "$j" table "$TABLE" 2>/dev/null; done
-    # у активного туннеля нет IPv6: отказ сразу (устройства переходят на IPv4), а не тишина и не WAN
-    ip -6 route replace unreachable default metric 200 table "$TABLE" 2>/dev/null || rc=1
   fi
-  return "$rc"
+  return 0
 }
 
 WAN_METRIC=190
@@ -457,7 +507,11 @@ cleanup(){  # cleanup [all] — убрать маршруты туннелей; 
   cleanup_tunnels
   remove_wan
   rm -f -- "$STATEF"
-  [ "$1" = all ] && { ip route del blackhole default metric 200 table "$TABLE" 2>/dev/null; v6_off; }
+  if [ "$1" = all ]; then
+    ip route del blackhole default metric 200 table "$TABLE" 2>/dev/null
+    ip -4 rule del fwmark "$MARK" lookup "$TABLE" priority "$PRIO" proto 99 2>/dev/null
+    v6_off
+  fi
   return 0
 }
 
@@ -530,15 +584,20 @@ ev start "основной $MAIN, всего туннелей $N"
 write_state
 
 switch_to(){  # switch_to индекс тип сообщение
-  local old=${TUNS[$idx]}
+  local old=${TUNS[$idx]} next=${TUNS[$1]}
   # соединения, заNATенные на адрес прежнего туннеля, иначе так и пойдут в новый туннель со старым адресом и умрут
   # (UDP с постоянным портом — VoIP, игры, WireGuard клиентов — не восстановились бы сами)
-  local prev=$idx
+  local prev=$idx k
+  if [ "$1" != "$prev" ] && { ! link_up "$next" || ! set_active "$1" || ! operation_route_ok "$next"; }; then
+    restore_route
+    log "переключение на $next отклонено: маршрут не установлен"
+    return 1
+  fi
   idx=$1; fails=0; qbad=0; both_flag=0; epoch last_sw
-  set_active "$idx"                      # сначала маршрут на новый туннель, потом сброс записей: иначе они тут же создадутся заново
   [ "$idx" != "$prev" ] && ct_flush "$old"
   for k in "${!TUNS[@]}"; do OKS[$k]=0; RDEAD[$k]=0; RNEXT[$k]=0; done
   ev "$2" "$3"
+  return 0
 }
 
 # Файлы операции и ролей читаются как данные. Сторож — единственный исполнитель операций с основной таблицей.
@@ -569,6 +628,8 @@ restore_route(){
 
 apply_operation(){
   local operation=$1 target=$2 deadline=$3 new old old_force now
+  local left right expected a b persisted
+  local -a order words
   old=${TUNS[$idx]}
   if [ "$operation" = auto ]; then
     if rm -f -- "$FORCEF"; then
@@ -578,9 +639,59 @@ apply_operation(){
     fi
     return 1
   fi
-  if [ "$operation" = swap ]; then
+  if [ "$operation" = reorder ]; then
+    # Старый API сортировки ALT передаёт два полных списка: новый и ожидаемый.
+    read -r -a words <<< "$target"
+    if [ "${#words[@]}" -ne "$((2*N))" ] || [ "${words[*]:N}" != "${TUNS[*]}" ]; then
+      result="порядок туннелей изменился, обновите список"; return 1
+    fi
+    order=("${words[@]:0:N}")
+    persisted="${order[*]}"
+    if ! has_pair || [ "${order[0]}" != "$MAIN" ] || [ "${order[1]}" != "$BACKUP" ]; then
+      result="сортировка ALT не должна менять MAIN и BACKUP"; return 1
+    fi
+    local name
+    for name in "${TUNS[@]}"; do
+      [[ " $persisted " == *" $name "* ]] || { result="изменился состав туннелей"; return 1; }
+    done
+  elif [ "$operation" = swap ]; then
     has_pair || { result="для смены ролей требуется BACKUP в основном маршруте"; return 1; }
-    target=$BACKUP
+    if [ -z "$target" ]; then
+      left=$MAIN; right=$BACKUP
+    else
+      read -r left right expected <<< "$target"
+      if [ -n "$expected" ] && [ "$expected" != "${TUNS[*]}" ]; then
+        result="порядок туннелей изменился, обновите список"; return 1
+      fi
+    fi
+    if [ "$left" = "$right" ] || ! a=$(index_of "$left") || ! b=$(index_of "$right"); then
+      result="выберите два разных туннеля основного маршрута"; return 1
+    fi
+    order=("${TUNS[@]}")
+    order[a]=$right; order[b]=$left
+    persisted="${order[*]}"
+    if [ -z "$target" ] && [ "${order[*]:2}" = "${BASE_ORDER[*]:2}" ]; then
+      persisted="${order[0]} ${order[1]}"
+    fi
+  fi
+  if [ "$operation" = swap ] || [ "$operation" = reorder ]; then
+    if [ "${order[0]}" = "$MAIN" ]; then
+      # Перестановка резервов не меняет трафик, ручной выбор и состояние MAIN.
+      if ! operation_write "$ROLEF" "$persisted"; then
+        result="не удалось сохранить порядок резервов"; return 1
+      fi
+      local slot
+      for slot in "${!order[@]}"; do
+        [ "${order[$slot]}" = "$old" ] && idx=$slot
+        [ "${order[$slot]}" = "${TUNS[$slot]}" ] && continue
+        OKS[$slot]=0; QOK[$slot]=1; RDEAD[$slot]=0; RNEXT[$slot]=0
+      done
+      use_order "${order[@]}"
+      result="Порядок: $persisted"
+      ev reserve-swap "$result"
+      return 0
+    fi
+    target=${order[0]}
   elif [ "$operation" = switch ]; then
     case "$target" in main|основной) target=$MAIN;; backup|запасной) target=$BACKUP;; esac
   else
@@ -604,7 +715,7 @@ apply_operation(){
     return 1
   fi
   if [ "$operation" = swap ]; then
-    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$BACKUP $MAIN"; then
+    if ! rm -f -- "$FORCEF" || ! operation_write "$ROLEF" "$persisted"; then
       if [ -n "$old_force" ] && ! operation_write "$FORCEF" "$old_force"; then
         log "не удалось восстановить ручной выбор $old_force"
       fi
@@ -612,7 +723,7 @@ apply_operation(){
       result="не удалось сохранить роли MAIN и BACKUP"
       return 1
     fi
-    reverse_pair
+    use_order "${order[@]}"
     idx=0; forced=""
     result="MAIN: $MAIN · BACKUP: $BACKUP. Автовыбор включён."
     log "Смена ролей: $result"
@@ -706,8 +817,11 @@ while true; do
     if fidx=$(index_of "$f"); then
       if [ "$forced" != "$f" ]; then
         if [ "$fidx" = "$idx" ] || check "$f"; then
-          [ "$fidx" != "$idx" ] && log "ПЕРЕКЛЮЧЕНИЕ вручную на $f"
-          forced=$f; switch_to "$fidx" force "ручное переключение на $f"
+          was_idx=$idx
+          if switch_to "$fidx" force "ручное переключение на $f"; then
+            [ "$fidx" != "$was_idx" ] && log "ПЕРЕКЛЮЧЕНИЕ вручную на $f"
+            forced=$f
+          fi
         else
           log "ручное переключение на $f отклонено: канал не отвечает"; ev refused "канал $f не отвечает"; rm -f "$FORCEF"
         fi
@@ -731,17 +845,29 @@ while true; do
     if [ -n "$forced" ]; then
       log "канал $forced (выбран вручную) не отвечает: возвращаю автоматический режим"; rm -f "$FORCEF"; forced=""
     fi
-    cand=-1
-    for k in "${!TUNS[@]}"; do [ "$k" = "$idx" ] && continue; check "${TUNS[$k]}" && { cand=$k; break; }; done
-    if [ $cand -ge 0 ]; then
-      if [ $cand -eq 0 ]; then log "канал $active не отвечает, основной жив: возврат на ${TUNS[0]}"; switch_to $cand return "$active не отвечает, возврат на ${TUNS[0]}"
-      else log "ПЕРЕКЛЮЧЕНИЕ на запасной канал ${TUNS[$cand]}"; switch_to $cand switch "$active не отвечает, переход на ${TUNS[$cand]}"; fi
-    elif [ $both_flag -eq 0 ]; then
-      both_flag=1
-      ev both "все каналы не отвечают"
-      if ! update_wan; then log "все туннели не отвечают, прямой выход недоступен или выключен"; fi
-    else
-      update_wan
+    reason="все туннели не отвечают"
+    for k in "${!TUNS[@]}"; do
+      [ "$k" = "$idx" ] && continue
+      t=${TUNS[$k]}
+      check "$t" || continue
+      reason="нет доступного маршрута через VPN"
+      if [ "$k" = 0 ]; then
+        switch_to "$k" return "$active не отвечает, возврат на $t" || continue
+        log "канал $active не отвечает, основной жив: возврат на $t"
+      else
+        switch_to "$k" switch "$active не отвечает, переход на $t" || continue
+        log "ПЕРЕКЛЮЧЕНИЕ на запасной канал $t"
+      fi
+      break
+    done
+    if [ "$fails" -ge "$FAIL_MAX" ]; then
+      if [ "$both_flag" -eq 0 ]; then
+        both_flag=1
+        ev both "$reason"
+        if ! update_wan; then log "$reason, прямой выход недоступен или выключен"; fi
+      else
+        update_wan
+      fi
     fi
   elif [ -z "$forced" ] && [ "$idx" -gt 0 ]; then
     # ---- возврат на более приоритетный ----
@@ -753,8 +879,10 @@ while true; do
         RDEAD[$k]=0; RNEXT[$k]=0
         [ "${OKS[$k]}" = 0 ] && { OKS[$k]=$now; log "$t снова отвечает, жду ${RECOVER_SEC}с без сбоев"; }
         if [ $(( now - ${OKS[$k]} )) -ge "$RECOVER_SEC" ]; then
-          if [ "$k" -eq 0 ]; then log "ВОЗВРАТ на основной канал $t"; else log "возврат на более приоритетный канал $t"; fi
-          switch_to "$k" return "возврат на $t"; break
+          if switch_to "$k" return "возврат на $t"; then
+            if [ "$k" -eq 0 ]; then log "ВОЗВРАТ на основной канал $t"; else log "возврат на более приоритетный канал $t"; fi
+            break
+          fi
         fi
       else
         [ "${OKS[$k]}" != 0 ] && log "$t снова сбоит, отсчёт возврата сброшен"
@@ -788,9 +916,10 @@ while true; do
         [ "$k" = "$idx" ] && continue
         t=${TUNS[$k]}
         if check "$t" && ! probe "$t"; then
-          log "ДЕГРАДАЦИЯ $active (потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс): ПЕРЕКЛЮЧЕНИЕ на $t"
-          switch_to "$k" degrade "$active: потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс; переход на $t"
-          break
+          if switch_to "$k" degrade "$active: потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс; переход на $t"; then
+            log "ДЕГРАДАЦИЯ $active (потери ${QLOSS[$active]}%, RTT ${QRTT[$active]} мс): ПЕРЕКЛЮЧЕНИЕ на $t"
+            break
+          fi
         fi
       done
       [ $qbad -ge "$QUALITY_FAILS" ] && qbad=0

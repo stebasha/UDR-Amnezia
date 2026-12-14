@@ -56,10 +56,11 @@ env_put(){  # env_put КЛЮЧ ЗНАЧЕНИЕ — в awg.env
   else printf '%s="%s"\n' "$1" "$2" >> "$f"; fi
 }
 recompute_only(){  # ROUTE_ONLY = туннели маршрутов с «только для маршрута» (кроме основного туннеля); 0 — изменилось
-  local id t new=""
+  local id t new="" priority rest
+  { read -r priority rest < "$DD/awg-roles"; } 2>/dev/null || priority=$MAIN
   for id in $(route_ids); do
     [ "$(rget "$id" ONLY)" = yes ] || continue
-    for t in $(rget "$id" TUNNELS); do [ "$t" = "$MAIN" ] && continue; case " $new " in *" $t "*) ;; *) new="$new $t";; esac; done
+    for t in $(rget "$id" TUNNELS); do { [ "$t" = "$MAIN" ] || [ "$t" = "$priority" ]; } && continue; case " $new " in *" $t "*) ;; *) new="$new $t";; esac; done
   done
   new=$(echo "$new" | xargs)
   [ "$new" = "$(echo "$ROUTE_ONLY" | xargs)" ] && return 1

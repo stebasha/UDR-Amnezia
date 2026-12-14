@@ -23,7 +23,7 @@ jobs:
       - name: Тег допустим
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::тег $TAG — не vX.Y.Z"; exit 1; }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
       - name: Тег (при ручном запуске — создать на main, если его нет)

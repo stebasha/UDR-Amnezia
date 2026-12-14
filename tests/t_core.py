@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Защитные функции панели без сервера: запись в файлы, которые читает bash (source), и проверки настроек."""
 import os, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = tempfile.mkdtemp(prefix="awgcore-")
@@ -23,6 +25,35 @@ def raises(f, *a):
         return False
     except ValueError:
         return True
+
+
+# Два потока доходят до публикации независимо, каждый со своим полным файлом.
+with tempfile.TemporaryDirectory(dir=T) as write_dir:
+    config = os.path.join(write_dir, "settings")
+    configs = ("ключ=первый\n", "ключ=второй\n" * 100)
+    barrier = Barrier(2, timeout=5)
+    replace = os.replace
+
+    def publish(path, target):
+        barrier.wait()
+        replace(path, target)
+
+    with patch.object(C.os, "replace", side_effect=publish), ThreadPoolExecutor(max_workers=2) as pool:
+        writes = [pool.submit(C.write_secure, config, value) for value in configs]
+        errors = [future.exception() for future in writes]
+    saved = C.read_file(config)
+    check("write_secure: обе записи завершены и опубликован полный файл",
+          errors == [None, None] and saved in configs, errors)
+    check("write_secure: конфигурация имеет права 600", os.stat(config).st_mode & 0o777 == 0o600)
+    with patch.object(C.os, "replace", side_effect=OSError("ошибка публикации")):
+        try:
+            C.write_secure(config, "несохранённое значение")
+        except OSError:
+            pass
+        else:
+            check("write_secure: ошибка публикации передаётся вызывающему коду", False)
+    check("write_secure: при отказе прежний файл цел, временных файлов нет",
+          C.read_file(config) == saved and os.listdir(write_dir) == ["settings"])
 
 
 # fmt_env: всё, что bash выполнил бы при source, не пишется; остальное читается bash буквально
@@ -247,5 +278,14 @@ with patch.object(C, "state", return_value={"ACTIVE": "awgbackup", "WAN_FALLBACK
     except OSError:
         failed = True
     check("управление через VPN: при аварийном WAN запрос отклонён до подключения", failed and not socket_factory.called)
+rate = C.Rate()
+with patch.object(C.time, "monotonic", return_value=100):
+    check("лимит API: ведёт отдельный учёт до предела памяти",
+          all(rate.allow(str(i), False) == 0 for i in range(rate.MAX_IPS)))
+    check("лимит API: отказывает новому адресу при заполнении, сохраняя известные адреса",
+          rate.allow("new", True) == 61 and rate.allow("0", False) == 0 and len(rate.q) == rate.MAX_IPS)
+with patch.object(C.time, "monotonic", return_value=161):
+    check("лимит API: окно истекло, неактивные адреса удалены",
+          rate.allow("new", True) == 0 and list(rate.q) == ["new"])
 print("core: %d ошибок" % len(FAILS))
 sys.exit(1 if FAILS else 0)

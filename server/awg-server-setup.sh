@@ -62,19 +62,80 @@ CONF
   echo "Созданы $ETC/server.conf и $OUT/client.conf"
 fi
 
-cat > /usr/local/bin/awg-up.sh <<UP
-#!/bin/bash
-ip link show awg0 >/dev/null 2>&1 && exit 0
-amneziawg-go awg0
-for k in 1 2 3 4 5 6 7 8 9 10; do ip link show awg0 >/dev/null 2>&1 && break; sleep 0.3; done
-awg setconf awg0 $ETC/server.conf
-ip addr add $SUBNET.1/24 dev awg0
-ip link set awg0 up mtu $MTU
-IFACE=\$(ip -4 route show default | awk '{print \$5; exit}')
-iptables -w 10 -t nat -C POSTROUTING -s $SUBNET.0/24 -o \$IFACE -j MASQUERADE 2>/dev/null || iptables -w 10 -t nat -A POSTROUTING -s $SUBNET.0/24 -o \$IFACE -j MASQUERADE
-iptables -w 10 -C FORWARD -i awg0 -j ACCEPT 2>/dev/null || iptables -w 10 -I FORWARD -i awg0 -j ACCEPT
-iptables -w 10 -C FORWARD -o awg0 -j ACCEPT 2>/dev/null || iptables -w 10 -I FORWARD -o awg0 -j ACCEPT
+write_awg_up(){
+  printf '#!/bin/bash\nCONF=%q\nSUBNET=%q\nMTU=%q\n' "$ETC/server.conf" "$SUBNET" "$MTU"
+  cat <<'UP'
+set -o pipefail
+
+fail(){ printf 'awg0: %s\n' "$*" >&2; exit 1; }
+rule(){
+  local action=$1 table=$2
+  shift 2
+  iptables -w 10 -t "$table" "$action" "$@"
+}
+ensure_rule(){
+  local added=$1 action=$2 rc
+  shift 2
+  rule -C "$@" 2>/dev/null && return 0
+  rc=$?
+  [ "$rc" = 1 ] || fail "не удалось проверить правило $*"
+  rule "$action" "$@" || fail "не удалось установить правило $*"
+  printf -v "$added" '%s' 1
+}
+cleanup(){
+  local status=$?
+  [ "$status" != 0 ] || return 0
+  [ "$added_out" = 0 ] || rule -D "${forward_out[@]}" || echo "awg0: не удалось убрать правило FORWARD -o" >&2
+  [ "$added_in" = 0 ] || rule -D "${forward_in[@]}" || echo "awg0: не удалось убрать правило FORWARD -i" >&2
+  [ "$added_nat" = 0 ] || rule -D "${nat[@]}" || echo "awg0: не удалось убрать правило MASQUERADE" >&2
+  if [ "$creating" = 1 ] && ip link show dev awg0 >/dev/null 2>&1; then
+    ip link del dev awg0 || echo "awg0: не удалось удалить интерфейс" >&2
+  fi
+}
+
+exec 9>"${AWG_RUN:-/run}/awg-server-up.lock" || fail "не удалось открыть блокировку запуска"
+flock -w 10 9 || fail "другая операция запуска уже выполняется"
+iface=$(ip -4 route show default | awk '{for (i=1; i<NF; i++) if ($i=="dev") {print $(i+1); exit}}') ||
+  fail "не удалось определить внешний интерфейс"
+[ -n "$iface" ] && [ "$iface" != awg0 ] || fail "нет подходящего маршрута по умолчанию"
+nat=(nat POSTROUTING -s "$SUBNET.0/24" -o "$iface" -j MASQUERADE)
+forward_in=(filter FORWARD -i awg0 -j ACCEPT)
+forward_out=(filter FORWARD -o awg0 -j ACCEPT)
+
+links=$(ip -o link show) || fail "не удалось проверить существующие интерфейсы"
+link=$(awk '$2 ~ /^awg0(@[^:]+)?:$/ {print; exit}' <<< "$links")
+if [ -n "$link" ]; then
+  flags=${link#*<}; flags=${flags%%>*}
+  [[ ,$flags, == *,UP,* && " $link " == *" mtu $MTU "* ]] ||
+    fail "существующий интерфейс выключен или имеет другой MTU"
+  ip -4 -o addr show dev awg0 | awk -v address="$SUBNET.1/24" '$4 == address {found=1} END {exit !found}' ||
+    fail "у существующего интерфейса нет ожидаемого IPv4-адреса"
+  port=$(awg show awg0 listen-port) && [[ $port =~ ^[1-9][0-9]*$ ]] ||
+    fail "существующий интерфейс AmneziaWG не слушает UDP"
+  rule -C "${nat[@]}" && rule -C "${forward_in[@]}" && rule -C "${forward_out[@]}" ||
+    fail "существующий интерфейс не имеет всех правил NAT/FORWARD"
+  exit 0
+fi
+
+creating=1
+added_nat=0; added_in=0; added_out=0
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+amneziawg-go awg0 9>&- || fail "не удалось запустить amneziawg-go"
+for (( attempt=0; attempt<10; attempt++ )); do
+  ip link show dev awg0 >/dev/null 2>&1 && break
+  sleep 0.3
+done
+ip link show dev awg0 >/dev/null 2>&1 || fail "интерфейс не появился после запуска"
+awg setconf awg0 "$CONF" || fail "не удалось применить конфигурацию"
+ip addr add "$SUBNET.1/24" dev awg0 || fail "не удалось назначить IPv4-адрес"
+ip link set dev awg0 up mtu "$MTU" || fail "не удалось поднять интерфейс и применить MTU"
+ensure_rule added_nat -A "${nat[@]}"
+ensure_rule added_in -I "${forward_in[@]}"
+ensure_rule added_out -I "${forward_out[@]}"
 UP
+}
+write_awg_up > /usr/local/bin/awg-up.sh
 chmod 755 /usr/local/bin/awg-up.sh
 
 cat > /etc/systemd/system/awg-server.service <<'UNIT'

@@ -247,10 +247,17 @@ def main():
                 try:
                     swap.click()
                     dlg = page.locator(".modal-bg").last
-                    expect(dlg.get_by_text("Поменять MAIN ↔ BACKUP?", exact=True)).to_be_visible()
+                    expect(dlg.get_by_text("Новый порядок", exact=True)).to_be_visible()
+                    first, second = dlg.locator("select").all()
+                    first.select_option(index=1)
+                    expect(dlg.get_by_role("button", name="Поменять роли", exact=True)).to_be_disabled()
+                    second.select_option(index=2)
+                    expect(dlg.get_by_text("Активный канал и ручной выбор сохранятся.")).to_be_visible()
                     with page.expect_request("**/api/tunnel/swap") as req:
                         dlg.get_by_role("button", name="Поменять роли", exact=True).click()
-                    check("смена ролей: подтверждение отправляет POST", req.value.method == "POST")
+                    data = req.value.post_data_json
+                    check("смена ролей: подтверждение отправляет POST", req.value.method == "POST"
+                          and [data["left"], data["right"]] == data["order"][1:3])
                     expect(page.locator(".toast").last).to_contain_text("Роли изменены")
                 finally:
                     page.unroute("**/api/tunnel/swap")

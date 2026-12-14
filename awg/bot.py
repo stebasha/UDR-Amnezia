@@ -20,6 +20,7 @@
 """
 import collections
 import glob
+import hashlib
 import html
 import json
 import os
@@ -311,6 +312,8 @@ def scr_tun(chat):
         rows.append([("%s %s" % (mark, t["label"] or t["name"]), "t:" + t["name"])])
     if role(chat) == "admin" and ov.get("can_swap"):
         rows.append([("🔁 Поменять MAIN ↔ BACKUP", "swapq")])
+        if len(ov.get("swap_order", [])) > 2:
+            rows.append([("↕️ Поменять любые два канала", "pair")])
     if ov["forced"]:
         lines.append("\n✋ Выбран вручную: <b>%s</b>" % esc(ov["forced"]))
         if role(chat) == "admin":
@@ -500,7 +503,7 @@ def scr_svc(chat):
 
 
 HELP = ("<b>❓ Команды</b>\n/menu — меню кнопками\n/status — состояние\n/tunnels — каналы\n/router — роутер\n/events — события\n"
-        "/clients — клиенты в туннеле\n/week — отчёт за неделю (/week 30 — за 30 дней)\n/routes — дополнительные маршруты\n/domain сайт — проверить сайт\n/switch имя — сделать канал активным\n/auto — вернуть автовыбор\n/swap — поменять роли MAIN ↔ BACKUP\n"
+        "/clients — клиенты в туннеле\n/week — отчёт за неделю (/week 30 — за 30 дней)\n/routes — дополнительные маршруты\n/domain сайт — проверить сайт\n/switch имя — сделать канал активным\n/auto — вернуть автовыбор\n/swap — поменять роли MAIN ↔ BACKUP\n/swap awgbackup awgalt1 — поменять любые два канала\n"
         "/route ID канал|auto — канал маршрута\n/report — отчёт файлом\n/id — chat id\n\nДобавить людей: веб-панель → Настройки → Telegram (администраторы и «только просмотр»).")
 
 SCREENS = {"main": scr_main, "tun": scr_tun, "ev": scr_ev, "stats": scr_stats, "chk": scr_chk, "sys": scr_sys, "cl": scr_cl,
@@ -592,9 +595,32 @@ def do_switch(chat, name):
         return "⚠️ " + esc(ex)
 
 
-def swap_prompt():
-    return ("Поменять роли MAIN ↔ BACKUP? Новый MAIN станет приоритетным после перезагрузки.",
-            [[("✅ Поменять роли", "swap"), ("✖️ Отмена", "m:tun")]])
+def swap_token(order):
+    # Telegram ограничивает callback_data 64 байтами. Полный порядок повторно проверяет сторож.
+    return hashlib.sha256(" ".join(order).encode()).hexdigest()[:16]
+
+
+def swap_prompt(pair=None, order=None):
+    if order is None:
+        order = P.overview().get("swap_order", [])
+    cancel = [("✖️ Отмена", "m:tun")]
+    if len(order) < 2:
+        return "Для перестановки нужны два канала основного маршрута.", [cancel]
+    if pair is None:
+        pair = order[:2]
+    if len(pair) < 2 and (not pair or pair[0] in order):
+        text = "С каким каналом поменять %s?" % esc(pair[0]) if pair else "Выберите первый канал."
+        rows = [[("%d. %s" % (i + 1, name), "pair:" + ":".join([swap_token(order)] + pair + [name]))]
+                for i, name in enumerate(order) if name not in pair]
+        return text, rows + [cancel]
+    if len(pair) != 2 or pair[0] == pair[1] or not all(name in order for name in pair):
+        return "Укажите два разных канала, например /swap awgbackup awgalt1", [cancel]
+    i, j = (order.index(name) for name in pair)
+    new = order[:]
+    new[i], new[j] = new[j], new[i]
+    note = "Новый MAIN будет проверен, ручной выбор снят." if 0 in (i, j) else "Активный канал и ручной выбор сохранятся."
+    text = "Поменять %s ↔ %s?\nНовый порядок: %s\n%s" % (esc(pair[0]), esc(pair[1]), esc(" → ".join(new)), note)
+    return text, [[("✅ Поменять роли", "swap:" + ":".join([swap_token(order)] + pair)), cancel[0]]]
 
 
 def screen(chat, key):
@@ -645,10 +671,25 @@ def on_callback(q):
         edit(chat, mid, do_switch(chat, arg), [[("🔀 Каналы", "m:tun"), ("🏠 Меню", "m:main")]])
     elif k == "swapq":
         edit(chat, mid, *swap_prompt())
-    elif k == "swap":
-        edit(chat, mid, "⏳ Проверяю новый MAIN…")
-        result = P.api_tunnel_swap(Act(chat), {})
-        edit(chat, mid, ("✅ " if result["ok"] else "⚠️ ") + esc(result["msg"]), [[("🔀 Каналы", "m:tun")]])
+    elif k == "pair" and not arg:
+        edit(chat, mid, *swap_prompt([]))
+    elif k in ("pair", "swap"):
+        token, *pair = arg.split(":")
+        order = P.overview().get("swap_order", [])
+        back = [[("🔀 Каналы", "m:tun")]]
+        if (token != swap_token(order) or len(pair) not in (1, 2) or len(set(pair)) != len(pair)
+                or not all(name in order for name in pair) or (k == "swap" and len(pair) != 2)):
+            edit(chat, mid, "Кнопка устарела. Выберите каналы заново.", back)
+        elif k == "pair":
+            edit(chat, mid, *swap_prompt(pair, order))
+        else:
+            edit(chat, mid, "⏳ Меняю порядок каналов…")
+            try:
+                result = P.api_tunnel_swap(Act(chat), {"left": pair[0], "right": pair[1], "order": order})
+                msg = ("✅ " if result["ok"] else "⚠️ ") + esc(result["msg"])
+            except Exception as ex:
+                msg = "⚠️ " + esc(ex)
+            edit(chat, mid, msg, back)
     elif k == "auto":
         r2 = P.api_tunnel_auto(Act(chat), {})
         edit(chat, mid, "🤖 " + esc(r2["msg"]), [[("🔀 Каналы", "m:tun"), ("🏠 Меню", "m:main")]])
@@ -779,7 +820,7 @@ def on_message(m):
         else:
             send(chat, do_route_switch(chat, rid, t), [[("⬅️ " + rid, "r:" + rid)]])
     elif cmd == "/swap":
-        send(chat, *swap_prompt())
+        send(chat, *swap_prompt(arg.split() or None))
     elif cmd == "/auto":
         send(chat, "🤖 " + esc(P.api_tunnel_auto(Act(chat), {})["msg"]))
     elif cmd == "/restart":

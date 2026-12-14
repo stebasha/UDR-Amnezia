@@ -13,7 +13,7 @@ LASTREP=$DD/notify.lastreport
 [ -r "$DD/awg.env" ] && . "$DD/awg.env"
 [ -r "$DD/telegram.env" ] && . "$DD/telegram.env"
 TABLE=${TABLE:-0}; MAIN=${MAIN:-awgmain}; BACKUP=${BACKUP:-}; TUNS="$MAIN${BACKUP:+ $BACKUP}${TUNNELS_EXTRA:+ $TUNNELS_EXTRA}"
-CONFIG_MAIN=$MAIN; CONFIG_BACKUP=$BACKUP
+CONFIG_MAIN=$MAIN; CONFIG_BACKUP=$BACKUP; CONFIG_TUNS=$TUNS
 REPORT_TIME=${REPORT_TIME:-0900}   # время суточного отчёта ЧЧММ по часам роутера (можно задать в telegram.env)
 H=$(hostname)
 
@@ -24,12 +24,25 @@ send() { "$DD/notify.sh" --html "$1" >/dev/null 2>&1; }
 hum()  { awk -v b="$1" 'BEGIN{split("B KB MB GB TB",u," "); i=1; while(b>=1024&&i<5){b/=1024;i++}; f=(i==1?"%d %s":"%.1f %s"); printf f, b, u[i]}'; }
 cnt()  { cat "/sys/class/net/$1/statistics/$2_bytes" 2>/dev/null || echo 0; }
 load_roles() {
-  local pair
-  MAIN=$CONFIG_MAIN; BACKUP=$CONFIG_BACKUP
-  if [ -n "$BACKUP" ] && [ "$MAIN" != "$BACKUP" ] && [[ " ${ROUTE_ONLY:-} " != *" $BACKUP "* ]] &&
-     { read -r pair < "$DD/awg-roles"; } 2>/dev/null && [ "$pair" = "$BACKUP $MAIN" ]; then
-    MAIN=$CONFIG_BACKUP; BACKUP=$CONFIG_MAIN
-  fi
+  MAIN=$CONFIG_MAIN; BACKUP=$CONFIG_BACKUP; TUNS=$CONFIG_TUNS
+  local t seen="" ordered=""
+  local -a saved
+  [ -n "$BACKUP" ] && [ "$MAIN" != "$BACKUP" ] || return 0
+  if [[ " ${ROUTE_ONLY:-} " = *" $BACKUP "* ]]; then BACKUP=""; return 0; fi
+  { read -r -a saved < "$DD/awg-roles"; } 2>/dev/null || return 0
+  for t in "${saved[@]}"; do
+    [[ $t =~ ^awg[a-z0-9]{1,10}$ && " $seen " != *" $t "* ]] || return 0
+    seen="$seen $t"
+    if [[ " $TUNS " = *" $t "* && " ${ROUTE_ONLY:-} " != *" $t "* ]]; then
+      ordered="${ordered:+$ordered }$t"
+    fi
+  done
+  [[ " $ordered " = *" $MAIN "* && " $ordered " = *" $BACKUP "* ]] || return 0
+  for t in $TUNS; do
+    [[ " $ordered " = *" $t "* ]] || ordered="$ordered $t"
+  done
+  TUNS=$ordered
+  read -r MAIN BACKUP _ <<< "$ordered"
 }
 hs_age() {
   local ts
@@ -80,6 +93,7 @@ health() {   # $1=active $2=возраст handshake основного $3=за�
 }
 snapshot() {
   local a t; a=$(active)
+  load_roles
   echo "Активный канал : $a"
   for t in $TUNS; do printf '%-14s : handshake %s\n' "$t" "$(fa "$(hs_age "$t")")"; done
   echo "Внешний IP     : $(extip "$a")"
@@ -222,7 +236,7 @@ monitor() {
     load_roles
     if [ -n "$BACKUP" ]; then
       a=$(hs_age "$BACKUP"); bad=0; { [ "$a" -lt 0 ] || [ "$a" -gt 300 ]; } && bad=1
-      chk backup "$bad" "⚠️ Запасной канал потерян: при падении основного переключаться некуда" "✅ Запасной канал восстановлен"
+      chk backup "$bad" "⚠️ Запасной канал $BACKUP не отвечает" "✅ Запасной канал $BACKUP восстановлен"
     fi
     a=$(hs_age "$MAIN"); bad=0; { [ "$a" -lt 0 ] || [ "$a" -gt 300 ]; } && bad=1
     chk main "$bad" "⚠️ $MAIN: handshake старше 5 минут" "✅ $MAIN: handshake в норме"

@@ -195,7 +195,38 @@ class FakeXui:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
 
+def check_tls_startup():
+    with tempfile.TemporaryDirectory(prefix="awg-web-tls-") as root:
+        web = os.path.join(root, "web")
+        empty_path = os.path.join(root, "bin")
+        os.mkdir(web)
+        os.mkdir(empty_path)
+        conf = os.path.join(web, "web.conf")
+        base = "WEB_PORT=0\nWEB_BIND=127.0.0.1\nWEB_CERT=self\n"
+        env = dict(os.environ, DD=root, AWG_WEBD=web, AWG_RUN=root, PATH=empty_path, PYTHONIOENCODING="utf-8")
+        cmd = [sys.executable, os.path.join(R, "awg/web/panel.py"), "serve"]
+
+        def rejected(name, message):
+            try:
+                p = subprocess.run(cmd, env=env, capture_output=True, timeout=5)
+                check(name, p.returncode != 0 and message.encode("utf-8") in p.stderr, p.stderr)
+            except subprocess.TimeoutExpired:
+                check(name, False, "панель продолжает работать")
+
+        with open(conf, "w") as f:
+            f.write(base + "WEB_TLS=yes\n")
+        rejected("TLS: при недоступном openssl панель завершает запуск", "не удалось создать сертификат HTTPS")
+        for name in ("cert.pem", "key.pem"):
+            with open(os.path.join(web, name), "w") as f:
+                f.write("invalid\n")
+        rejected("TLS: нечитаемая пара сертификата и ключа отклоняется", "не удалось настроить HTTPS")
+        with open(conf, "w") as f:
+            f.write(base + "WEB_TLS=invalid\n")
+        rejected("TLS: ошибочное значение не включает HTTP", "допустимы только yes")
+
+
 def main():
+    check_tls_startup()
     pid = subprocess.check_output([os.path.join(R, "tests/web_lab.sh"), LAB, str(PORT)]).decode().strip().splitlines()[-1]
     dd = os.path.join(LAB, "dd")
     try:
@@ -231,11 +262,25 @@ def main():
             with open(ctl, "w") as f:
                 f.write('#!/bin/sh\n[ "$1" = swap ] || exit 1\nprintf "awgbackup awgmain\\n" > "$DD/awg-roles"\necho swapped\n')
             os.chmod(ctl, 0o755)
+            order = ["awgmain", "awgbackup", "awgalt1"]
+            for left, right, expected in [("awgmain", "awgmain", order), ("awgmain", "awgfoo", order),
+                                          ("awgmain", "awgalt1", order[::-1])]:
+                s, j = a.post("/api/tunnel/swap", {"left": left, "right": right, "order": expected})
+                check("неверная или устаревшая пара отклонена", s == 400 and not os.path.exists(os.path.join(dd, "awg-roles")), j)
             s, j = a.post("/api/tunnel/swap", {})
             check("смена ролей вызывает awgctl swap", s == 200 and j["ok"] and j["msg"] == "swapped", j)
             s, j = a.get("/api/overview")
             check("обзор показывает новый порядок и роли", [(t["name"], t["role"]) for t in j["tunnels"][:2]]
                   == [("awgbackup", "main"), ("awgmain", "backup")], j["tunnels"][:2])
+            with open(ctl, "w") as f:
+                f.write('#!/bin/sh\n[ "$*" = "swap awgmain awgalt1 awgbackup awgmain awgalt1" ] || exit 1\n'
+                        'echo "awgbackup awgalt1 awgmain" > "$DD/awg-roles"\n')
+            s, j = a.post("/api/tunnel/swap", {"left": "awgmain", "right": "awgalt1",
+                                               "order": ["awgbackup", "awgmain", "awgalt1"]})
+            check("обмен BACKUP и ALT", s == 200 and j["ok"], j)
+            s, j = a.get("/api/overview")
+            check("приоритет и защита от удаления", j["swap_order"] == ["awgbackup", "awgalt1", "awgmain"]
+                  and not j["tunnels"][1]["removable"], j["swap_order"])
         finally:
             os.remove(os.path.join(dd, "awg-roles"))
             a.post("/api/tunnel/swap", {}, headers={"X-CSRF": "bad"})  # сброс кэша обзора

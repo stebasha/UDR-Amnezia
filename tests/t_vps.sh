@@ -47,6 +47,10 @@ fi
 c="${@: -1}"; c=${c//\/root\//$VROOT/}; c=${c//\/usr\/local\/share\//$VSHARE/}; case "$c" in *ListenPort*) c=${c//\/etc\/amnezia\/server.conf/$SRVCONF};; esac
 case "$c" in
   *ROLLBACK_BINS=1*) rm -f "$STUB/broken"; echo ROLLED_BACK; exit 0;;
+  ROLLBACK=*)
+     PATH=$VBIN:$PATH CONF=$SRVCONF bash -c "$c" || exit $?
+     [ -e "$STUB/rollback-unhealthy" ] || rm -f "$STUB/broken"
+     exit 0;;
   *"bash $VROOT/awg-build-router.sh"*) [ -e "$STUB/rbfail" ] && { echo "go: build failed"; exit 1; }
      mkdir -p "$VROOT/awgbuild/router"; cd "$VROOT/awgbuild/router" || exit 1
      printf '#!/bin/bash\necho "amneziawg-go v0.2.16"\n' > amneziawg-go; printf '#!/bin/bash\necho "awg v1.0.20250901"\n' > awg
@@ -130,6 +134,12 @@ touch "$STUB/broken"
 rm -f "$STUB/broken"
 ck "ключи: нет handshake → код 1 и откат" '[ $rc = 1 ] && grep -q "откатываю обе стороны" "$T/o2" && grep -q "VPS: возвращена копия" "$T/o2"'
 ck "ключи: после отката обе стороны как до попытки" 'cmp -s "$DD/backup.conf" "$T/rt.1" && cmp -s "$SRVCONF" "$T/srv.1" && hs'
+touch "$STUB/broken" "$STUB/rollback-unhealthy"
+"$V" rotate-keys awgbackup > "$T/o2bad" 2>&1; rc=$?
+rm -f "$STUB/broken" "$STUB/rollback-unhealthy"
+ck "ключи: после отката нет связи → код 2 и сохранённые копии" '
+  [ "$rc" = 2 ] && grep -q "после отката awgbackup не отвечает; копии сохранены" "$T/o2bad" &&
+  cmp -s "$DD/backup.conf" "$T/rt.1" && cmp -s "$SRVCONF" "$T/srv.1"'
 
 # --- смена ключей прервана (остановка задачи, срок) во время ожидания handshake → откат обеих сторон
 touch "$STUB/broken"

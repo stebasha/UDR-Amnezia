@@ -73,7 +73,7 @@ def get_tunnel(name):
 
 
 def tunnel_operation(h, operation, *args):
-    h.act(operation, args[0] if args else "")
+    h.act(operation, " ".join(args[:2]) if args else "")
     rc, out = run([os.path.join(DD, "awgctl.sh"), operation] + list(args), timeout=55,
                   env={"FORCEF": FORCEF, "STATEF": STATEF})
     _OV["v"] = None
@@ -91,8 +91,37 @@ def api_tunnel_auto(h, d):
     return tunnel_operation(h, "auto")
 
 
+def api_tunnel_order(h, d):
+    new = [str(x) for x in (d.get("extra") or [])]
+    with LOCK:
+        e = env()
+        cur = e.get("TUNNELS_EXTRA", "").split()
+        only = e.get("ROUTE_ONLY", "").split()
+        if tunnel_roles(e)[1] and (only or read_file(os.path.join(DD, "awg-roles")).strip()):
+            order = tunnel_order(e)
+            if sorted(new) != sorted(order[2:]):
+                raise ValueError("выберите дополнительные туннели основного маршрута")
+            return tunnel_operation(h, "reorder", *(order[:2] + new + order))
+        if sorted(new) != sorted(cur):
+            raise ValueError("порядок должен содержать те же дополнительные туннели")
+        env_set({"TUNNELS_EXTRA": " ".join(new)})
+        if svc_active("awg-failover"):
+            run(["systemctl", "restart", "awg-failover"], timeout=60)
+    h.act("tunnel-order", new)
+    return {"ok": True, "msg": "порядок сохранён, сторож перезапущен"}
+
+
 def api_tunnel_swap(h, d):
-    return tunnel_operation(h, "swap")
+    with LOCK:
+        if not d:
+            return tunnel_operation(h, "swap")
+        order = tunnel_order()
+        left, right = d.get("left"), d.get("right")
+        if d.get("order") != order:
+            raise ValueError("Приоритеты изменились. Обновите список туннелей.")
+        if left == right or left not in order or right not in order:
+            raise ValueError("Выберите два разных туннеля основного маршрута")
+        return tunnel_operation(h, "swap", left, right, *order)
 
 
 def api_tunnel_test(h, d):
@@ -190,6 +219,9 @@ def tunnel_remove(t):
     if used:
         raise ValueError("туннель %s входит в маршрут %s: сначала уберите его оттуда («Маршруты»)" % (t, ", ".join(used)))
     with LOCK:
+        e = env()
+        if t in tunnel_roles(e) or t not in e.get("TUNNELS_EXTRA", "").split():
+            raise ValueError("Сначала освободите роль MAIN или BACKUP")
         env_set({"TUNNELS_EXTRA": " ".join(x for x in e.get("TUNNELS_EXTRA", "").split() if x != t)})
         if svc_active("awg-failover"):
             run(["systemctl", "restart", "awg-failover"], timeout=60)

@@ -981,10 +981,39 @@
       } catch (e) { err(e); }
     }
     const autoBtn = el('button', { class: 'btn hidden', onclick: () => busy(autoBtn, () => operation('auto', {})) }, icon('refresh'), T('Автовыбор канала'));
-    const swapBtn = el('button', { class: 'btn hidden', onclick: async () => {
-      if (await confirmBox(T('Поменять MAIN ↔ BACKUP?'), T('Новый MAIN станет приоритетным после перезагрузки. Ручной выбор будет снят.'), T('Поменять роли'))) {
-        await busy(swapBtn, () => operation('swap', {}));
+    const swapBtn = el('button', { class: 'btn hidden', onclick: () => {
+      const order = S.ov.swap_order.slice();
+      const names = new Map(S.ov.tunnels.map(t => [t.name, t.label]));
+      const role = i => ['MAIN', 'BACKUP'][i] || 'ALT ' + (i - 1);
+      const picker = i => {
+        const select = el('select', { onchange: preview }, order.map((name, j) =>
+          el('option', { value: name }, role(j) + ' · ' + (names.get(name) ? names.get(name) + ' (' + name + ')' : name))));
+        select.selectedIndex = i;
+        return select;
+      };
+      const left = picker(0), right = picker(1);
+      const result = el('div', { class: 'stack' }), note = el('p', { class: 'muted small' });
+      const apply = el('button', { class: 'btn primary', onclick: () => {
+        const data = { left: left.value, right: right.value, order };
+        dialog.close();
+        busy(swapBtn, () => operation('swap', data));
+      } }, T('Поменять роли'));
+      function preview() {
+        const a = left.selectedIndex, b = right.selectedIndex;
+        apply.disabled = a === b;
+        const next = order.slice();
+        [next[a], next[b]] = [next[b], next[a]];
+        replace(result, ...next.map((name, i) => el(i === a || i === b ? 'strong' : 'span', null, role(i) + ' → ' + name)));
+        note.textContent = a === b ? T('Выберите два разных туннеля.') : Math.min(a, b) === 0
+          ? T('Новый MAIN будет проверен и сразу включён. Ручной выбор будет снят.')
+          : T('Активный канал и ручной выбор сохранятся.');
       }
+      preview();
+      const dialog = modal(T('Поменять роли'), el('div', { class: 'stack' },
+        el('label', { class: 'field' }, T('Первый туннель'), left),
+        el('label', { class: 'field' }, T('Второй туннель'), right),
+        el('h3', null, T('Новый порядок')), result, note),
+        [el('button', { class: 'btn', onclick: () => dialog.close() }, T('Отмена')), apply]);
     } }, icon('switch'), T('Поменять роли'));
     const grid = el('div', { class: 'grid g-tun' });
     const alerts = el('div');
@@ -998,7 +1027,7 @@
       S.ov = ov;
       updateChrome(ov);
       autoBtn.classList.toggle('hidden', !ov.forced);
-      swapBtn.classList.toggle('hidden', !ov.can_swap);
+      swapBtn.classList.toggle('hidden', !ov.can_swap || !ov.swap_order || ov.swap_order.length < 2);
       replace(alerts, ov.forced ? el('div', { class: 'alert warn' }, icon('info'), el('div', null, T('Канал выбран вручную: '), el('b', null, ov.forced), T('. Сторож не переключит его, пока он работает. Чтобы вернуть автоматику — «Автовыбор канала».'))) : null);
       const names = ov.tunnels.map((t) => t.name);
       for (const k of Object.keys(cards)) if (!names.includes(k)) { cards[k].remove(); delete cards[k]; }
@@ -1278,11 +1307,11 @@
           ok(T('Файл скачан: храните его как пароль'));
         } catch (e) { err(e); }
       }));
-      const extras = (S.ov ? S.ov.tunnels : []).filter((x) => x.role === 'extra').map((x) => x.name);
+      const extras = S.ov && S.ov.swap_order && S.ov.swap_order.length ? S.ov.swap_order.slice(2) : (S.ov ? S.ov.tunnels : []).filter((x) => x.role === 'extra').map((x) => x.name);
       const xi = extras.indexOf(t.name);
       const move = (dir) => async () => {
         const n = extras.slice(); n.splice(xi + dir, 0, n.splice(xi, 1)[0]);
-        try { ok((await api('/api/tunnel/order', { extra: n })).msg); m.close(); reload(); } catch (ex) { err(ex); }
+        try { const x = await api('/api/tunnel/order', { extra: n }); (x.ok ? ok : err)(x.msg); m.close(); reload(); } catch (ex) { err(ex); }
       };
       add(body, [
         el('h3', null, T('Скачать конфиг')),
@@ -1291,7 +1320,7 @@
         xi >= 0 ? [el('div', { class: 'spacer' }), el('h3', null, T('Приоритет')), el('p', { class: 'muted small' }, T('Порядок: основной → запасной → дополнительные. Сейчас этот туннель №') + (xi + 1) + T(' из ') + extras.length + T(' дополнительных.')),
           el('div', { class: 'row' }, el('button', { class: 'btn', disabled: xi === 0, onclick: move(-1) }, icon('up', 'sm'), T('Выше')),
             el('button', { class: 'btn', disabled: xi === extras.length - 1, onclick: move(1) }, T('Ниже')))] : null,
-        t.role === 'extra' ? [el('div', { class: 'spacer' }), el('h3', null, T('Удалить туннель')),
+        t.removable ? [el('div', { class: 'spacer' }), el('h3', null, T('Удалить туннель')),
           el('p', { class: 'muted small' }, T('Туннель будет остановлен и убран из сторожа вместе с его правилами. Файл конфига и история версий останутся на роутере.')),
           el('button', { class: 'btn danger', onclick: async () => {
             const pw = await promptPw(T('Удалить ') + t.name + '?', T('Туннель будет остановлен и убран из сторожа.'));

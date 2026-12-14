@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Тесты Telegram-бота (bot.py) на стенде tests/web_lab.sh: меню, права, подтверждения, чужие чаты, тишина."""
 import json, os, subprocess, sys, tempfile
+import importlib.util
+from unittest.mock import Mock, patch
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 L = tempfile.mkdtemp(prefix="awgbot-")
 FAILS = []
@@ -48,10 +50,46 @@ c999 = by("999")
 check("чужой чат получает свой id", c999 and "999" in c999[0]["params"]["text"] and "Нет доступа" in c999[0]["params"]["text"], c999)
 check("лишние обновления не ломают бота", "пропускаю обновление типа my_chat_member" in out.stderr.decode(), out.stderr.decode()[-500:])
 check("offset сохранён", open(os.path.join(dd, "bot.offset")).read().strip() == "11")
-check("/swap предлагает подтверждение", any("swap" in btns(c) for c in m), m)
+check("/swap предлагает подтверждение", any(b.startswith("swap:") for c in m for b in btns(c)), m)
 check("просмотр: /swap и callback отклонены",
       sum("только администраторам" in c["params"].get("text", "").lower() for c in c333) >= 3, c333)
 check("переключение не выполнено по кнопке просмотра", not os.path.exists(os.path.join(L, "run", "awg-force")))
+# ---------- выбор пары без реальных запросов к Telegram и сторожу
+panel = Mock()
+panel.parse_env_text.return_value = {"TG_CHAT": "111", "TG_VIEWERS": "333"}
+order = ["awgmain", "awgbackup", "awgalt1"]
+panel.overview.return_value = {"swap_order": order}
+panel.api_tunnel_swap.return_value = {"ok": True, "msg": "OK"}
+spec = importlib.util.spec_from_file_location("bot", os.path.join(R, "awg/bot.py"))
+bot = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, panel=panel), patch.object(sys, "path", sys.path[:]):
+    spec.loader.exec_module(bot)
+bot.TGAPI = Mock()
+bot.send = Mock()
+bot.log = Mock()
+bot.edit = Mock()
+
+
+def click(data, chat=111):
+    bot.on_callback({"data": data, "message": {"chat": {"id": chat}, "message_id": 9}})
+    return bot.edit.call_args[0][3]
+
+
+first = click("pair")
+second = click(first[1][0][1])
+confirm = click(second[1][0][1])[0][0][1]
+check("подтверждение показывает новый порядок", "awgmain → awgalt1 → awgbackup" in bot.edit.call_args[0][2])
+check("кнопка укладывается в лимит Telegram", len(confirm.encode()) <= 64)
+click(confirm, 333)
+click("swap")
+panel.overview.return_value = {"swap_order": order[::-1]}
+click(confirm)
+check("просмотр, старая кнопка и изменившийся порядок не допускают перестановку", not panel.api_tunnel_swap.called)
+panel.overview.return_value = {"swap_order": order}
+click(confirm)
+check("подтверждение передаёт пару и исходный порядок", panel.api_tunnel_swap.call_count == 1 and
+      panel.api_tunnel_swap.call_args[0][1] == {"left": "awgbackup", "right": "awgalt1", "order": order})
+
 # ---------- маршруты (#40)
 os.makedirs(os.path.join(dd, "route.d"), exist_ok=True)
 open(os.path.join(dd, "route.d", "us.env"), "w").write('RAIL_IF="wgclt2"\nPRIO="32507"\nMARK="0x6c0000/0x7e0000"\nTABLE="179"\nTUNNELS="awgbackup awgmain"\nLABEL="США"\n')
