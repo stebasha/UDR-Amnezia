@@ -136,6 +136,7 @@ class PremiumTest(unittest.TestCase):
         self.row["worker_last_updated"] = "2026-03-01T10:00:00Z"
         from unittest.mock import MagicMock
         client = MagicMock()
+        client.premium_base = "https://cp.amnezia.org/api/"
         response = client.open.return_value.__enter__.return_value
         response.status = 200
         response.read.return_value = b"new"
@@ -151,3 +152,27 @@ class PremiumTest(unittest.TestCase):
             self.assertIs(apply.call_args[1]["verify"], p.premium_online)
             self.assertEqual(db["links"]["awg1"]["digest"], p.premium_digest("new"))
             self.assertIn("telegram", notify.call_args[0][0])
+
+    def test_wan_mirror(self):
+        from unittest.mock import MagicMock
+        client = MagicMock()
+        page = client.open.return_value.__enter__.return_value
+        page.read.return_value = ('<meta name="mirror-to" data-link="https://%s">' % p.PREMIUM_MIRROR).encode()
+        with patch.object(p, "PremiumHTTPS") as probe:
+            self.assertEqual(p.premium_base(client), "https://cp.amnezia.org/api/")
+            client.open.assert_not_called()
+            probe.return_value.connect.side_effect = TimeoutError
+            self.assertEqual(p.premium_base(client), "https://" + p.PREMIUM_MIRROR + "/api/")
+            client.open.assert_called_once_with(p.PREMIUM_DIRECTORY, timeout=12)
+            page.read.return_value = b'<meta name="mirror-to" data-link="https://other.a.run.app">'
+            with self.assertRaises(ValueError):
+                p.premium_base(client)
+
+    def test_invalid_certificate_no_fallback(self):
+        from unittest.mock import MagicMock
+        client = MagicMock()
+        with patch.object(p, "PremiumHTTPS") as probe:
+            probe.return_value.connect.side_effect = p.ssl.SSLCertVerificationError
+            with self.assertRaises(p.ssl.SSLCertVerificationError):
+                p.premium_base(client)
+            client.open.assert_not_called()
