@@ -7,10 +7,16 @@ import re
 import urllib.request
 
 
+PREMIUM_PRIMARY = "cp.amnezia.org"
+PREMIUM_MIRROR = "m-1140ac3a59cf-3w5hsuiikq-ez.a.run.app"
+PREMIUM_DIRECTORY = "https://storage.googleapis.com/amnezia/cp?m-path=/ru"
+
+
 def premium_socket(address, timeout=20, source_address=None):
     iface = wan_if(env())
     if (not re.fullmatch(r"(?:eth|ppp|vlan|wan|en|bond)[A-Za-z0-9._-]*", iface or "")
-            or iface in tunnels() or address != ("cp.amnezia.org", 443)):
+            or iface in tunnels() or address[1] != 443
+            or address[0] not in (PREMIUM_PRIMARY, PREMIUM_MIRROR, "storage.googleapis.com")):
         raise OSError("WAN unavailable")
     deadline = time.monotonic() + timeout
     for family, kind, proto, _, addr in socket.getaddrinfo(*address, family=socket.AF_INET, type=socket.SOCK_STREAM):
@@ -43,12 +49,32 @@ class PremiumNoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def premium_base(client):
+    # Probe before sending any credentials. Never replay a POST on failure.
+    probe = PremiumHTTPS(PREMIUM_PRIMARY, timeout=5, context=ssl.create_default_context())
+    try:
+        probe.connect()
+        return "https://" + PREMIUM_PRIMARY + "/api/"
+    except ssl.SSLCertVerificationError:
+        raise
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    with client.open(PREMIUM_DIRECTORY, timeout=12) as response:
+        html_text = response.read(65536).decode("utf-8")
+    targets = re.findall(r'<meta\s+name="mirror-to"\s+data-link="([^"]+)"', html_text)
+    if targets != ["https://" + PREMIUM_MIRROR]:
+        raise ValueError("Зеркало Amnezia изменилось")
+    return targets[0] + "/api/"
+
+
 def premium_login(key):
     if not re.fullmatch(r"vpn://[A-Za-z0-9_+=/-]+", key):
         raise ValueError
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}), PremiumHandler(),
                                          PremiumNoRedirect(), urllib.request.HTTPCookieProcessor())
-    base = "https://cp.amnezia.org/api/"
+    client.premium_base = base = premium_base(client)
     body = json.dumps({"vpnKey": key, "remember": False}).encode()
     req = urllib.request.Request(base + "login", body, {"Content-Type": "text/plain;charset=UTF-8"})
     with client.open(req, timeout=20) as response:
@@ -153,7 +179,7 @@ def premium_clean(text, old):
 
 def premium_download(client, link):
     body = {"countryCode": link["country"].lower(), "declaredCountryCode": link["origin"].lower()}
-    request = urllib.request.Request("https://cp.amnezia.org/api/download-config",
+    request = urllib.request.Request(client.premium_base + "download-config",
                                      json.dumps(body).encode(), {"Content-Type": "text/plain;charset=UTF-8"})
     with client.open(request, timeout=30) as response:
         data = response.read(65537)
@@ -261,8 +287,12 @@ def premium_action(h, d):
                 raise ValueError("Укажите уникальные имя и ключ")
             try:
                 session = premium_login(key)
+            except urllib.error.HTTPError as ex:
+                raise ValueError("Кабинет Amnezia вернул HTTP %d" % ex.code) from None
+            except OSError:
+                raise ValueError("Кабинет Amnezia недоступен через WAN. Проверьте сеть и TLS.") from None
             except Exception:
-                raise ValueError("Не удалось войти в кабинет") from None
+                raise ValueError("Проверьте ключ vpn:// и доступность официального зеркала Amnezia") from None
             accounts[a] = key
             PREMIUM_SESSIONS[a] = (premium_digest(key), now(), session)
             db.setdefault("attempts", {})[a] = now() + 3600
