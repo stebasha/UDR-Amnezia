@@ -2,6 +2,17 @@
 'use strict';
 window.AWG_EN = {
   s: {
+ "Перевыпуск может отключить прежний файл в течение суток. Проверьте страну и резервный VPN.": "Reissuing may disable the old file within 24 hours. Check the country and backup VPN.",
+ "Подтвердите действие паролем панели.": "Confirm with your panel password.",
+ "Кабинет доступен только через WAN. Плановая проверка каждые 6 часов. При сбое используется общий кэш подписки на час.": "Dashboard requests use WAN only. Scheduled checks run every 6 hours. On failure each subscription shares a one-hour cache.",
+ "Ключ подписки": "Subscription key",
+ "Россия": "Russia",
+ "Другие страны и регионы": "Other countries and regions",
+ "Код страны сервера": "Server country code",
+ "Подключение из": "Connecting from",
+ "Автообновление при предупреждении Amnezia": "Auto-update on Amnezia warning",
+ "Сохранить привязку": "Save binding",
+ "Перевыпустить и применить": "Reissue and apply",
  "Первый туннель": "First tunnel",
  "Второй туннель": "Second tunnel",
  "Новый порядок": "New priority order",

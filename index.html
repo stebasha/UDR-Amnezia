@@ -1990,6 +1990,9 @@ while true; do
     if [ -n "$forced" ]; then
       log "канал $forced (выбран вручную) не отвечает: возвращаю автоматический режим"; rm -f "$FORCEF"; forced=""
     fi
+    if [ "$fails" -eq "$FAIL_MAX" ] &amp;&amp; [[ "$active" =~ ^awg[a-z0-9]+$ ]]; then
+      touch "${AWG_RUN:-/run}/awg-premium-$active" 2&gt;/dev/null || true
+    fi
     reason="все туннели не отвечают"
     for k in "${!TUNS[@]}"; do
       [ "$k" = "$idx" ] &amp;&amp; continue
@@ -2086,7 +2089,7 @@ while true; do
   sleep "$INTERVAL" &amp; wait $!
 done
 EOF
-chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 945 строк">Показать целиком · 945 строк</button></figure>
+chmod 755 /data/awg/failover.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 948 строк">Показать целиком · 948 строк</button></figure>
 <figure class="cb"><figcaption><span class="on on-router">Роутер</span><span class="cbt">служба systemd (копия хранится в /data/awg)</span><button class="copy" type="button">Копировать</button></figcaption><pre><code>cat &gt; /data/awg/awg-failover.service &lt;&lt;'EOF'
 [Unit]
 Description=AmneziaWG failover for UniFi PBR

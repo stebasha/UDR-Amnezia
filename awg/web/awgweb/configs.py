@@ -206,6 +206,13 @@ def conf_apply_fields(text, fields):
     return conf_join(secs)
 
 
+def static_keepalive(value):
+    pair = re.fullmatch(r"([0-9]{1,5})\s*-\s*([0-9]{1,5})", value)
+    if pair and 1 <= int(pair[1]) <= int(pair[2]) <= 65535:
+        return str(int(pair[1]))
+    return value
+
+
 def conf_validate(text):
     """Базовая проверка + значения известных ключей. → список ошибок."""
     errs = check_conf(text)
@@ -296,12 +303,14 @@ def summary_of(text):
             "mtu": f["Interface"].get("MTU", "")}
 
 
-def apply_conf_text(h, t, text, why):
+def apply_conf_text(h, t, text, why, verify=None, expected=None):
     """Проверить, сохранить (с версией в истории), перезапустить туннель; при ошибке вернуть прежний. → ответ API."""
     wg_only(t)
     cp = conf_path(t)
     with LOCK:
         old = read_file(cp)
+        if expected is not None and old != expected:
+            raise ValueError("Конфигурация уже изменилась")
         text = unmask_conf(text, old) if MASK in text else text.replace("\r", "")
         errs = conf_validate(text)
         if errs:
@@ -313,11 +322,18 @@ def apply_conf_text(h, t, text, why):
         # «туннель с новым конфигом не поднялся» — настоящая причина (занятый замок) терялась.
         try:
             with tunnel_lock(t):
+                if expected is not None and read_file(cp) != expected:
+                    raise ValueError("Конфигурация уже изменилась")
                 if old:
                     rev_save(t, old, "до: " + why)
                     write_secure(cp + ".prev", old)
                 write_secure(cp, text)
                 rc, out = up_tunnel(t, locked=True)
+                if not rc and verify:
+                    try:
+                        rc = 0 if verify(t) else 1
+                    except Exception:
+                        rc = 1
                 if rc != 0 and old:
                     write_secure(cp, old)
                     rc2, out2 = up_tunnel(t, locked=True)

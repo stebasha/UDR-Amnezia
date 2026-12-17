@@ -48,6 +48,7 @@ jobs:
       - name: Тесты панели, бота и Home Assistant на Python ${{ matrix.python }}
         run: |
           python3 --version
+          python3 -m unittest discover -s tests -p test_premium_check.py
           python3 tests/t_web.py
           python3 tests/t_bot.py
           python3 tests/t_ha.py

@@ -845,6 +845,9 @@ while true; do
     if [ -n "$forced" ]; then
       log "канал $forced (выбран вручную) не отвечает: возвращаю автоматический режим"; rm -f "$FORCEF"; forced=""
     fi
+    if [ "$fails" -eq "$FAIL_MAX" ] && [[ "$active" =~ ^awg[a-z0-9]+$ ]]; then
+      touch "${AWG_RUN:-/run}/awg-premium-$active" 2>/dev/null || true
+    fi
     reason="все туннели не отвечают"
     for k in "${!TUNS[@]}"; do
       [ "$k" = "$idx" ] && continue
