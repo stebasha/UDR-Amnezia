@@ -27,7 +27,7 @@ import time
 import urllib.parse
 import zlib
 
-VERSION = "1.15.0"
+VERSION = "1.16.0"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -1034,7 +1034,7 @@ class Tokens:
 
 TOKENS = Tokens(os.path.join(WEBD, "tokens.json"))
 # только для входа по паролю: учётные данные, сеансы, токены, ключи, перезагрузка, настройки самой панели
-TOKEN_DENY = {"/api/tunnel/swap", "/api/tokens", "/api/token/create", "/api/token/revoke", "/api/passwd", "/api/user/delete", "/api/users",
+TOKEN_DENY = {"/api/premium", "/api/tunnel/swap", "/api/tokens", "/api/token/create", "/api/token/revoke", "/api/passwd", "/api/user/delete", "/api/users",
               "/api/totp/begin", "/api/totp/enable", "/api/totp/disable", "/api/sessions", "/api/session/revoke",
               "/api/tunnel/export", "/api/system/reboot", "/api/web", "/api/update/run", "/api/update/channel", "/api/settings/import",
               "/api/backup/file", "/api/backup/create", "/api/backup/delete", "/api/backup/verify", "/api/telegram", "/api/ha",

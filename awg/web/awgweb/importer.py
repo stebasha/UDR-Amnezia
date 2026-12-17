@@ -114,6 +114,15 @@ def import_get(user, tok):
 
 def api_import_parse(h, d):
     text, src, warns = decode_import(d.get("data", ""))
+    text = re.sub(r"(?im)^[ \t]*[#;][^\n]*vpn://[^\n]*$", "", text)
+
+    def normalize_keepalive(m):
+        value = static_keepalive(m[2])
+        if value != m[2]:
+            warns.append("PersistentKeepalive = " + value)
+        return m[1] + value
+    text = re.sub(r"(?im)^([ \t]*PersistentKeepalive[ \t]*=[ \t]*)([0-9]+[ \t]*-[ \t]*[0-9]+)[ \t]*\r?$",
+                  normalize_keepalive, text)
     errs = conf_validate(text)
     f = conf_fields(text)
     if f["peers"] == 0:

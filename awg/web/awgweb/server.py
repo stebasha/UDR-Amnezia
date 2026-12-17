@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """HTTP-сервер: обработчик запросов, таблица маршрутов API, запуск и командная строка."""
-from .security import *  # noqa: F401,F403  (всё из предыдущих модулей)
+from .premium import *  # noqa: F401,F403  (всё из предыдущих модулей)
 from .data import _OV  # noqa: F401
 
 STATIC_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -276,6 +276,8 @@ ROUTES = {
     ("POST", "/api/backup/auto/test"): api_backup_auto_test,
     ("GET", "/api/xui"): api_xui_get,
     ("POST", "/api/xui"): api_xui_set,
+    ("GET", "/api/premium"): premium_view,
+    ("POST", "/api/premium"): premium_action,
     ("POST", "/api/xui/test"): api_xui_test,
     ("POST", "/api/xui/create"): api_xui_create,
     ("POST", "/api/xui/remove"): api_xui_remove,
@@ -419,6 +421,7 @@ def serve():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     print("awg-web %s: %s://%s:%d/ (пользователей: %d)" % (VERSION, "https" if httpd.tls else "http", bind, port, len(load_users())), flush=True)
+    threading.Thread(target=premium_loop, daemon=True).start()
     httpd.serve_forever()
 
 
