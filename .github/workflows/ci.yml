@@ -53,6 +53,7 @@ jobs:
           python3 tests/t_bot.py
           python3 tests/t_ha.py
           python3 tests/t_report.py
+          python3 tests/t_control.py
           python3 tests/t_autotune.py
           python3 tests/t_core.py
 
@@ -94,5 +95,6 @@ jobs:
           python3 tests/t_bot.py
           python3 tests/t_ha.py
           python3 tests/t_report.py
+          python3 tests/t_control.py
           python3 tests/t_autotune.py
           python3 tests/t_core.py

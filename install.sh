@@ -26,7 +26,7 @@
 #         --uninstall       удалить
 #         --help
 # ============================================================================
-INSTALLER_VERSION=1.16.1
+INSTALLER_VERSION=1.16.2
 # Канал обновлений (#8), запоминается в $DD/.channel (install.sh --update и панель обновляются оттуда же):
 #   stable — последний релиз GitHub: архив с SHA256SUMS, сумма проверяется (по умолчанию);
 #   beta   — ветка main (то, что уже влито, но ещё не выпущено релизом);
@@ -183,7 +183,7 @@ env_set(){  # env_set КЛЮЧ ЗНАЧЕНИЕ  в awg.env
   chmod 600 "$f"
 }
 env_get(){ [ -r "$DD/awg.env" ] && ( . "$DD/awg.env" 2>/dev/null; eval "printf '%s' \"\${$1}\"" ); }
-hs_age(){ local ts; ts=$("$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+hs_age(){ local ts; ts=$(timeout -k 1 4 "$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 tun_ip(){ local ip u; for u in https://ifconfig.me https://api.ipify.org; do ip=$(curl -4 -s -m 8 --interface "$1" "$u" 2>/dev/null); is_ipv4 "$ip" && { echo "$ip"; return 0; }; done; return 1; }
 lan_ip(){ local i; i=$(ip -4 -br addr show br0 2>/dev/null | awk '{print $3}' | cut -d/ -f1); echo "${i:-IP_РОУТЕРА}"; }
 wan_if(){ local w; w=$(env_get WANIF); [ -z "$w" ] && w=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'); case "$w" in ""|awg*|wg*) w=eth3;; esac; echo "$w"; }
@@ -532,7 +532,7 @@ up_tun(){  # up_tun ТУННЕЛЬ — up.sh под замком туннеля,
     ( flock -w 30 9 || { echo "ОШИБКА: $1: туннель сейчас перезапускает другая служба"; exit 1; }; "$DD/up.sh" "$1" ) 9>"$lf"
   else "$DD/up.sh" "$1"; fi
 }
-tun_hs_age(){ local ts; ts=$("$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+tun_hs_age(){ local ts; ts=$(timeout -k 1 4 "$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 bins_live(){ local t a; for t in $(list_tunnels); do a=$(tun_hs_age "$t"); [ "$a" -ge 0 ] 2>/dev/null && [ "$a" -le 180 ] && printf ' %s' "$t"; done; }
 bins_apply(){  # bins_apply "ТУННЕЛИ" — пересоздать туннели на новых бинарниках; если туннель из списка (был handshake) его не получил — вернуть *.prev
   local before=$1 t a bad="" i
@@ -708,7 +708,7 @@ diag_tunnel(){  # diag_tunnel ИНТЕРФЕЙС [порт_на_своём_VPS]
   if [ -z "$epip" ]; then err "не удалось получить IP для $host"; hint "Проверьте Endpoint в конфиге и DNS роутера: nslookup $host"; return; fi
   wan=$(wan_if)
   info "сервер $epip:$port, WAN $wan"
-  hs=$(hs_age "$ifc"); rx=$("$DD/awg" show "$ifc" transfer 2>/dev/null | awk '{print $2; exit}')
+  hs=$(hs_age "$ifc"); rx=$(timeout -k 1 4 "$DD/awg" show "$ifc" transfer 2>/dev/null | awk '{print $2; exit}')
   info "handshake: $( [ "$hs" -ge 0 ] && echo "${hs} с назад" || echo нет ), принято байт: ${rx:-0}"
   if ! command -v tcpdump >/dev/null; then warn "tcpdump нет, подробная диагностика невозможна"; return; fi
   info "12 секунд слушаю WAN и шлю пробный трафик через туннель…"

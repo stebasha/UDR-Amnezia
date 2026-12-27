@@ -771,7 +771,7 @@ if [ -n "$link" ]; then
     fail "существующий интерфейс выключен или имеет другой MTU"
   ip -4 -o addr show dev awg0 | awk -v address="$SUBNET.1/24" '$4 == address {found=1} END {exit !found}' ||
     fail "у существующего интерфейса нет ожидаемого IPv4-адреса"
-  port=$(awg show awg0 listen-port) &amp;&amp; [[ $port =~ ^[1-9][0-9]*$ ]] ||
+  port=$(timeout -k 1 4 awg show awg0 listen-port) &amp;&amp; [[ $port =~ ^[1-9][0-9]*$ ]] ||
     fail "существующий интерфейс AmneziaWG не слушает UDP"
   rule -C "${nat[@]}" &amp;&amp; rule -C "${forward_in[@]}" &amp;&amp; rule -C "${forward_out[@]}" ||
     fail "существующий интерфейс не имеет всех правил NAT/FORWARD"
@@ -788,7 +788,7 @@ for (( attempt=0; attempt&lt;10; attempt++ )); do
   sleep 0.3
 done
 ip link show dev awg0 &gt;/dev/null 2&gt;&amp;1 || fail "интерфейс не появился после запуска"
-awg setconf awg0 "$CONF" || fail "не удалось применить конфигурацию"
+timeout -k 2 15 awg setconf awg0 "$CONF" || fail "не удалось применить конфигурацию"
 ip addr add "$SUBNET.1/24" dev awg0 || fail "не удалось назначить IPv4-адрес"
 ip link set dev awg0 up mtu "$MTU" || fail "не удалось поднять интерфейс и применить MTU"
 ensure_rule added_nat -A "${nat[@]}"
@@ -823,7 +823,7 @@ systemctl daemon-reload
 systemctl enable awg-server &gt;/dev/null 2&gt;&amp;1
 systemctl restart awg-server        # restart, а не enable --now: у oneshot-службы с RemainAfterExit повторный --now ничего не делает
 echo
-awg show awg0 | head -4 || true
+timeout -k 1 4 awg show awg0 | head -4 || true
 ss -ulpn | grep ":$P " || echo "ВНИМАНИЕ: UDP $P пока не слушается: journalctl -u awg-server -n 20"
 echo
 echo "Конфиг для роутера: $OUT/client.conf (перенесите на роутер как /data/awg/backup.conf или main.conf)"
@@ -887,8 +887,8 @@ en=$(systemctl is-enabled awg-server 2&gt;/dev/null)
 [ "$en" = enabled ] &amp;&amp; P "awg-server: автозапуск включён" || F "awg-server: ${en:-не найден}" "awg-server-setup.sh"
 c=$(pgrep -c amneziawg-go 2&gt;/dev/null); [ "${c:-0}" = 1 ] &amp;&amp; P "процессов amneziawg-go: 1" || W "процессов amneziawg-go: ${c:-0} (нужен 1)" "pgrep -a amneziawg-go"
 if ip link show awg0 &gt;/dev/null 2&gt;&amp;1; then
-  np=$(awg show awg0 peers 2&gt;/dev/null | wc -l); [ "$np" -ge 1 ] &amp;&amp; P "peer на awg0: $np" || W "на awg0 нет peer" "awg show awg0"
-  ts=$(awg show awg0 latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}')
+  np=$(timeout -k 1 4 awg show awg0 peers 2&gt;/dev/null | wc -l); [ "$np" -ge 1 ] &amp;&amp; P "peer на awg0: $np" || W "на awg0 нет peer" "awg show awg0"
+  ts=$(timeout -k 1 4 awg show awg0 latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}')
   if [ -n "$ts" ] &amp;&amp; [ "$ts" != 0 ]; then P "handshake роутера: $(( $(date +%s) - ts ))с назад"; else W "handshake с роутера не было" "проверьте туннель на роутере"; fi
 fi
 [ "$(stat -c %a $CONF 2&gt;/dev/null)" = 600 ] &amp;&amp; P "$CONF: права 600" || W "$CONF: нет файла или права не 600" "chmod 600 $CONF"
@@ -1083,7 +1083,7 @@ bring_up(){
     $SETSID ./amneziawg-go "$n" &gt;/dev/null 2&gt;&amp;1
   fi
   for _ in 1 2 3 4 5 6 7 8 9 10; do ip link show "$n" &gt;/dev/null 2&gt;&amp;1 &amp;&amp; break; sleep 0.3; done
-  if ! ./awg setconf "$n" "$tmp"; then
+  if ! timeout -k 2 15 ./awg setconf "$n" "$tmp"; then
     echo "ОШИБКА: awg setconf $n (строка, которую awg не понял, указана выше)"
     ip link del "$n" 2&gt;/dev/null; rm -f "$tmp"; return 1
   fi
@@ -2628,7 +2628,7 @@ rep(){ local s='' k; for ((k=0;k&lt;$2;k++)); do s+=$1; done; printf '%s' "$s"; 
 hdr(){ local t=" $1 "; echo "${D}$(rep "$LN" 2)${N}${B}${t}${N}${D}$(rep "$LN" $((W-${#t}-2)))${N}"; }
 hum(){ awk -v b="${1:-0}" 'BEGIN{split("B KiB MiB GiB TiB",u," ");i=1;while(b&gt;=1024&amp;&amp;i&lt;5){b/=1024;i++} if(i==1) printf("%d %s",b,u[i]); else printf("%.1f %s",b,u[i])}'; }
 mbit(){ awk -v b="${1:-0}" 'BEGIN{printf("%.2f",b*8/1000000)}'; }
-age_s(){ local ts; case " ${XRAY_TUNNELS:-} " in *" $1 "*) ts=$(cat "${AWG_RUN:-/run}/awg-chk-$1" 2&gt;/dev/null); [[ $ts =~ ^[0-9]+$ ]] &amp;&amp; echo $(( $(date +%s) - ts )) || echo -1; return;; esac; ts=$($AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+age_s(){ local ts; case " ${XRAY_TUNNELS:-} " in *" $1 "*) ts=$(cat "${AWG_RUN:-/run}/awg-chk-$1" 2&gt;/dev/null); [[ $ts =~ ^[0-9]+$ ]] &amp;&amp; echo $(( $(date +%s) - ts )) || echo -1; return;; esac; ts=$(timeout -k 1 4 $AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 age_f(){ local s=$1; if [ "$s" -lt 0 ]; then echo never; elif [ "$s" -lt 120 ]; then echo "${s}s"; elif [ "$s" -lt 7200 ]; then echo "$((s/60))m$((s%60))s"; elif [ "$s" -lt 172800 ]; then echo "$((s/3600))h$(((s%3600)/60))m"; else echo "$((s/86400))d"; fi; }
 st_of(){ local a=$1; if [ "$a" -lt 0 ]; then echo DOWN; elif [ "$a" -lt 180 ]; then echo UP; elif [ "$a" -lt 900 ]; then echo IDLE; else echo STALE; fi; }
 col_of(){ case $1 in UP) printf '%s' "$G";; IDLE) printf '%s' "$Y";; *) printf '%s' "$R";; esac; }
@@ -2719,8 +2719,8 @@ for i in $IFACES; do
   if ! ip link show "$i" &gt;/dev/null 2&gt;&amp;1; then
     printf " %s ${B}%-10s${N} %-7s ${R}%-7s${N}\n" "$mark" "$i" "$role" "NO-IFACE"; continue
   fi
-  ep=$($AWG show "$i" endpoints 2&gt;/dev/null | awk 'NR==1{print $2}')
-  read -r rx tx &lt; &lt;($AWG show "$i" transfer 2&gt;/dev/null | awk '{r+=$2;t+=$3} END{print r+0, t+0}')
+  ep=$(timeout -k 1 4 $AWG show "$i" endpoints 2&gt;/dev/null | awk 'NR==1{print $2}')
+  read -r rx tx &lt; &lt;(timeout -k 1 4 $AWG show "$i" transfer 2&gt;/dev/null | awk '{r+=$2;t+=$3} END{print r+0, t+0}')
   dr=$(( ${r1[$i]} - ${r0[$i]} )); dt=$(( ${t1[$i]} - ${t0[$i]} ))
   printf " %s ${B}%-10s${N} %-7s $(col_of $s)%-7s${N} %-9s %-22s %10s %10s %8s %8s\n" "$mark" "$i" "$role" "$s" "$(age_f $a)" "${ep:--}" "$(hum $rx)" "$(hum $tx)" "$(mbit $dr)" "$(mbit $dt)"
 done
@@ -2865,7 +2865,7 @@ P(){ echo "  ${G}OK${N}    $1"; ok=$((ok+1)); }
 W(){ echo "  ${Y}WARN${N}  $1"; [ -n "$2" ] &amp;&amp; echo "        fix: $2"; warn=$((warn+1)); }
 F(){ echo "  ${R}FAIL${N}  $1"; [ -n "$2" ] &amp;&amp; echo "        fix: $2"; bad=$((bad+1)); }
 sec(){ echo; echo "${B}== $1 ==${N}"; }
-age_s(){ local ts; ts=$($AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+age_s(){ local ts; ts=$(timeout -k 1 4 $AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 
 sec "Параметры"
 if [ "$TABLE" = 0 ]; then F "нет $DD/awg.env" "$DD/awg-detect.sh"
@@ -3218,7 +3218,7 @@ hs_age() {
     fi
     return
   fi
-  ts=$($AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}')
+  ts=$(timeout -k 1 4 $AWG show "$1" latest-handshakes 2&gt;/dev/null | awk 'NR==1{print $2}')
   if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi
 }
 fa() {
@@ -3333,6 +3333,9 @@ on_line() {
 <span class="c">  # основного канала не идёт</span>
   if [[ $l =~ ^[0-9-]+\ [0-9:]+\ маршрут\ ([a-z][a-z0-9]{0,11}):\  ]]; then rt=${BASH_REMATCH[1]}; evf=/dev/null; fi
   case "$l" in
+    *"AWG watchdog: "*)
+      title="🔧 Контроль процесса AmneziaWG"
+      extra="${l#*AWG watchdog: }" ;;
     *"Смена ролей: MAIN:"*)
       echo "$now|role-swap" &gt;&gt; "$evf"
       title="🔁 Роли MAIN и BACKUP изменены"
@@ -3435,7 +3438,7 @@ case "${1:-daemon}" in
   *)      echo "использование: $0 [daemon|report|test]"; exit 1 ;;
 esac
 EOF
-chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 275 строк">Показать целиком · 275 строк</button></figure>
+chmod 700 /data/awg/awg-notify.sh</code></pre><button class="more" type="button" aria-expanded="false" data-label="Показать целиком · 278 строк">Показать целиком · 278 строк</button></figure>
   </div></div>
 
   <div class="step"><div class="sn">10.4</div><div class="sb">

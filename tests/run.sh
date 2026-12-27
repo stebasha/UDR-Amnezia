@@ -28,6 +28,7 @@ python3 "$ROOT/tools/check-modules.py" | sed 's/^/  /' || rc=1
 for f in "$ROOT/awg/web/panel.py" "$ROOT"/awg/web/awgweb/*.py "$ROOT/awg/bot.py" "$ROOT/awg/ha.py"; do python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read(), feature_version=(3,7))" "$f" && echo "  $(basename "$f"): синтаксис Python 3.7 ok" || rc=1; done
 python3 "$ROOT/tools/build-app.py" --check | sed 's/^/  /' || rc=1
 command -v node >/dev/null && { node --check "$ROOT/awg/web/static/app.js" && echo "  app.js: ok" || rc=1; }
+rt t_control python3 "$H/t_control.py" || rc=1
 rt t_web python3 "$H/t_web.py" || rc=1
 echo "== t_bot (Telegram-бот)"; rt t_bot python3 "$H/t_bot.py" || rc=1
 echo "== t_ha (Home Assistant)"; rt t_ha python3 "$H/t_ha.py" || rc=1
