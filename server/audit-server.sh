@@ -17,8 +17,8 @@ en=$(systemctl is-enabled awg-server 2>/dev/null)
 [ "$en" = enabled ] && P "awg-server: автозапуск включён" || F "awg-server: ${en:-не найден}" "awg-server-setup.sh"
 c=$(pgrep -c amneziawg-go 2>/dev/null); [ "${c:-0}" = 1 ] && P "процессов amneziawg-go: 1" || W "процессов amneziawg-go: ${c:-0} (нужен 1)" "pgrep -a amneziawg-go"
 if ip link show awg0 >/dev/null 2>&1; then
-  np=$(awg show awg0 peers 2>/dev/null | wc -l); [ "$np" -ge 1 ] && P "peer на awg0: $np" || W "на awg0 нет peer" "awg show awg0"
-  ts=$(awg show awg0 latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')
+  np=$(timeout -k 1 4 awg show awg0 peers 2>/dev/null | wc -l); [ "$np" -ge 1 ] && P "peer на awg0: $np" || W "на awg0 нет peer" "awg show awg0"
+  ts=$(timeout -k 1 4 awg show awg0 latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')
   if [ -n "$ts" ] && [ "$ts" != 0 ]; then P "handshake роутера: $(( $(date +%s) - ts ))с назад"; else W "handshake с роутера не было" "проверьте туннель на роутере"; fi
 fi
 [ "$(stat -c %a $CONF 2>/dev/null)" = 600 ] && P "$CONF: права 600" || W "$CONF: нет файла или права не 600" "chmod 600 $CONF"

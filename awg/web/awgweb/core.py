@@ -3,6 +3,7 @@
 
 import base64
 import collections
+import concurrent.futures
 import fcntl
 import getpass
 import hashlib
@@ -27,7 +28,7 @@ import time
 import urllib.parse
 import zlib
 
-VERSION = "1.16.1"
+VERSION = "1.16.2"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -369,12 +370,13 @@ def check_conf(text):
 def hs_age(t):
     if is_xray(t):
         return chk_age(t)
-    rc, out = run([os.path.join(DD, "awg"), "show", t, "latest-handshakes"], timeout=5)
-    try:
-        ts = int(out.split()[1])
-    except (IndexError, ValueError):
-        return -1
-    return -1 if ts == 0 else max(0, now() - ts)
+    rc, out = run([os.path.join(DD, "awg"), "show", t, "latest-handshakes"], timeout=2)
+    if rc:
+        return -2 if rc == 124 else -1
+    stamps = [int(row[1]) for row in map(str.split, out.splitlines())
+              if len(row) == 2 and row[1].isdigit()]
+    ts = max(stamps, default=0)
+    return max(0, now() - ts) if ts else -1
 
 
 XD = os.path.join(DD, "xray")      # VLESS через Xray (#42): бинарник, подписки, конфиги туннелей
@@ -408,8 +410,14 @@ def chk_age(t):
 def hs_all():
     """Возраст handshake всех туннелей одним вызовом awg (у интерфейса с несколькими peer — самый свежий). → {имя: сек | -1}
     У туннелей VLESS (#42) — возраст последней успешной проверки сторожем."""
-    out = run([os.path.join(DD, "awg"), "show", "all", "latest-handshakes"], timeout=5)[1]
+    rc, out = run([os.path.join(DD, "awg"), "show", "all", "latest-handshakes"], timeout=2)
     res = {t: chk_age(t) for t in xray_tunnels()}
+    if rc:
+        # Частичный stdout после таймаута недостоверен. Ограничиваем параллелизм на UDR.
+        names = [t for t in tunnels() if t not in res and NAME_RE.fullmatch(t)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            res.update(zip(names, pool.map(hs_age, names)))
+        return res
     for line in out.splitlines():
         p = line.split()
         if len(p) < 3 or not p[2].isdigit():

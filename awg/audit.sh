@@ -14,7 +14,7 @@ P(){ echo "  ${G}OK${N}    $1"; ok=$((ok+1)); }
 W(){ echo "  ${Y}WARN${N}  $1"; [ -n "$2" ] && echo "        fix: $2"; warn=$((warn+1)); }
 F(){ echo "  ${R}FAIL${N}  $1"; [ -n "$2" ] && echo "        fix: $2"; bad=$((bad+1)); }
 sec(){ echo; echo "${B}== $1 ==${N}"; }
-age_s(){ local ts; ts=$($AWG show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+age_s(){ local ts; ts=$(timeout -k 1 4 $AWG show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 
 sec "Параметры"
 if [ "$TABLE" = 0 ]; then F "нет $DD/awg.env" "$DD/awg-detect.sh"

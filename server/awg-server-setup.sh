@@ -110,7 +110,7 @@ if [ -n "$link" ]; then
     fail "существующий интерфейс выключен или имеет другой MTU"
   ip -4 -o addr show dev awg0 | awk -v address="$SUBNET.1/24" '$4 == address {found=1} END {exit !found}' ||
     fail "у существующего интерфейса нет ожидаемого IPv4-адреса"
-  port=$(awg show awg0 listen-port) && [[ $port =~ ^[1-9][0-9]*$ ]] ||
+  port=$(timeout -k 1 4 awg show awg0 listen-port) && [[ $port =~ ^[1-9][0-9]*$ ]] ||
     fail "существующий интерфейс AmneziaWG не слушает UDP"
   rule -C "${nat[@]}" && rule -C "${forward_in[@]}" && rule -C "${forward_out[@]}" ||
     fail "существующий интерфейс не имеет всех правил NAT/FORWARD"
@@ -127,7 +127,7 @@ for (( attempt=0; attempt<10; attempt++ )); do
   sleep 0.3
 done
 ip link show dev awg0 >/dev/null 2>&1 || fail "интерфейс не появился после запуска"
-awg setconf awg0 "$CONF" || fail "не удалось применить конфигурацию"
+timeout -k 2 15 awg setconf awg0 "$CONF" || fail "не удалось применить конфигурацию"
 ip addr add "$SUBNET.1/24" dev awg0 || fail "не удалось назначить IPv4-адрес"
 ip link set dev awg0 up mtu "$MTU" || fail "не удалось поднять интерфейс и применить MTU"
 ensure_rule added_nat -A "${nat[@]}"
@@ -162,7 +162,7 @@ systemctl daemon-reload
 systemctl enable awg-server >/dev/null 2>&1
 systemctl restart awg-server        # restart, а не enable --now: у oneshot-службы с RemainAfterExit повторный --now ничего не делает
 echo
-awg show awg0 | head -4 || true
+timeout -k 1 4 awg show awg0 | head -4 || true
 ss -ulpn | grep ":$P " || echo "ВНИМАНИЕ: UDP $P пока не слушается: journalctl -u awg-server -n 20"
 echo
 echo "Конфиг для роутера: $OUT/client.conf (перенесите на роутер как /data/awg/backup.conf или main.conf)"

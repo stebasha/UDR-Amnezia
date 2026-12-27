@@ -135,7 +135,7 @@ bring_up(){
     $SETSID ./amneziawg-go "$n" >/dev/null 2>&1
   fi
   for _ in 1 2 3 4 5 6 7 8 9 10; do ip link show "$n" >/dev/null 2>&1 && break; sleep 0.3; done
-  if ! ./awg setconf "$n" "$tmp"; then
+  if ! timeout -k 2 15 ./awg setconf "$n" "$tmp"; then
     echo "ОШИБКА: awg setconf $n (строка, которую awg не понял, указана выше)"
     ip link del "$n" 2>/dev/null; rm -f "$tmp"; return 1
   fi

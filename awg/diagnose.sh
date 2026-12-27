@@ -23,7 +23,7 @@ wa(){ echo "  ${Y}▲${N} $1"; [ -n "$2" ] && echo "      ${D}$2${N}"; }
 inf(){ echo "  ${D}· $*${N}"; }
 sec(){ echo; echo "${B}$*${N}"; }
 dev_of(){ awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'; }
-hs_age(){ local ts; case " ${XRAY_TUNNELS:-} " in *" $1 "*) ts=$(cat "${AWG_RUN:-/run}/awg-chk-$1" 2>/dev/null); [[ $ts =~ ^[0-9]+$ ]] && echo $(( $(date +%s) - ts )) || echo -1; return;; esac; ts=$("$AWG" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+hs_age(){ local ts; case " ${XRAY_TUNNELS:-} " in *" $1 "*) ts=$(cat "${AWG_RUN:-/run}/awg-chk-$1" 2>/dev/null); [[ $ts =~ ^[0-9]+$ ]] && echo $(( $(date +%s) - ts )) || echo -1; return;; esac; ts=$(timeout -k 1 4 "$AWG" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 conf_of(){ case "$1" in "$MAIN") echo main.conf;; "$BACKUP") [ -f "$DD/backup.conf" ] && echo backup.conf || echo client.conf;; *) echo "$1.conf";; esac; }
 https_ok(){  # https_ok [интерфейс] → печатает число ответивших узлов из TARGETS
   local n=0 t c
@@ -79,7 +79,7 @@ for t in $TUNS; do
   cf=$DD/$(conf_of "$t")
   if [ ! -f "$cf" ]; then no "$t: нет конфига $cf" "$DD/install.sh → Компоненты → Туннели"; continue; fi
   ep=$(awk -F'=' 'tolower($1) ~ /^[ \t]*endpoint[ \t]*$/ {gsub(/[ \t\r]/,"",$2); print $2; exit}' "$cf"); host=${ep%:*}; port=${ep##*:}
-  epip=$("$AWG" show "$t" endpoints 2>/dev/null | awk 'NR==1{print $2}' | sed -E 's/:[0-9]+$//')
+  epip=$(timeout -k 1 4 "$AWG" show "$t" endpoints 2>/dev/null | awk 'NR==1{print $2}' | sed -E 's/:[0-9]+$//')
   fi
   if [ -z "$epip" ]; then
     case "$host" in *[!0-9.]*) epip=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}');; *) epip=$host;; esac
@@ -106,7 +106,7 @@ for t in $TUNS; do
   else ok "handshake $hs с назад"; fi
   n=$(https_ok "$t")
   if [ "$n" -eq 0 ]; then
-    rx=$("$AWG" show "$t" transfer 2>/dev/null | awk '{print $2; exit}')
+    rx=$(timeout -k 1 4 "$AWG" show "$t" transfer 2>/dev/null | awk '{print $2; exit}')
     no "$t: handshake есть, но интернет через туннель не открывается (принято байт: ${rx:-0})" "у провайдера VPN кончилась подписка или лимит; у своего VPS — нет NAT/ip_forward (audit-server.sh). Если обмен рвётся через 5–8 с — DPI"
     continue
   fi

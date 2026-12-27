@@ -39,7 +39,7 @@ set_params(){  # set_params КОНФИГ "K=V K=V…" — заменить (ил
     { print }
     END { if (sec == "[interface]") for (i = 1; i <= n; i++) if (!(ord[i] in done)) print ord[i] " = " m[ord[i]] }' "$1" > "$1.new" && mv -f "$1.new" "$1"
 }
-hs_age(){ local ts; ts=$("$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+hs_age(){ local ts; ts=$(timeout -k 1 4 "$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 up_tun(){
   if command -v flock >/dev/null; then ( flock -w 30 9 || exit 1; "$DD/up.sh" "$1" >/dev/null 2>&1 ) 9>"${AWG_RUN:-/run}/awg-tun-$1.lock"
   else "$DD/up.sh" "$1" >/dev/null 2>&1; fi

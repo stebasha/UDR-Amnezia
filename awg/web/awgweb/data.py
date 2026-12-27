@@ -369,6 +369,8 @@ def tunnel_info(t, e, st, active, hsm=None):
     up = link_exists(t)
     if not up:
         status = "down"
+    elif hs == -2:
+        status = "stalled"
     elif hs < 0 or hs > 180:
         status = "nohs"
     elif t == active:
@@ -431,7 +433,9 @@ def overview():
     if st.get("FORCED"):
         alerts.append(["warn", "Канал выбран вручную: %s" % st["FORCED"]])
     for x in tl:
-        if x["status"] in ("down", "nohs") and x["name"] != active:
+        if x["status"] == "stalled":
+            alerts.append(["warn", "Туннель %s: процесс не отвечает" % x["name"]])
+        elif x["status"] in ("down", "nohs") and x["name"] != active:
             alerts.append(["warn", "Туннель %s: %s" % (x["name"], "интерфейса нет" if x["status"] == "down" else "нет handshake")])
     if os.path.exists(SIM_F):
         alerts.append(["warn", "Включена имитация падения основного канала"])

@@ -438,6 +438,7 @@ def recovery_monitor():
                     if os.path.exists(XUI_RECOVERY_F):
                         xui_recovery_rollback()
                         ev_add("tune", "отложенный откат 3x-ui завершён")
+            control_tick()
             recovery_tick()
         except (ValueError, KeyError, OSError, TunnelBusy) as exc:
             print("Восстановление туннеля: %s" % exc, file=sys.stderr, flush=True)
