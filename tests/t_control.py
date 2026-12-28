@@ -37,6 +37,8 @@ esac
     with patch.object(tools, "run", return_value=(0, "")):
         assert tools.control_idle("awgmain")
         assert not tools.control_idle("awgbackup")
+        with patch.object(tools, "active_tunnels", return_value=set()):
+            assert not tools.control_idle("awgbackup")
         (dd / "awg-state-extra").write_text("ACTIVE=awgmain\n")
         assert not tools.control_idle("awgmain")
         (dd / "awg-state-extra").unlink()
@@ -52,20 +54,53 @@ esac
             tools.control_tick()
             assert repair.call_count == int(i == 2)
         repair.assert_called_once_with("awgmain", (99999999, "a"), "124")
+        repair.side_effect = BlockingIOError()
+        clock.return_value += 60
+        tools.control_tick()
+        assert repair.call_count == 2  # lock contention must not abort the monitoring pass
     with patch.object(tools, "control_idle", return_value=True), patch.object(tools, "control_owner", return_value=(99999999, "a")), \
             patch.object(tools, "hs_age", return_value=-2) as probe, patch.object(tools.os, "kill") as stop, \
             patch.object(tools, "up_tunnel", return_value=(0, "")) as up, patch.object(tools, "link_exists", return_value=True), \
             patch.object(tools, "run", return_value=(0, "")):
         def attempt():
             tools.control_repair("awgmain", (99999999, "a"), "124")
-        tools.control_repair("awgmain", (99999999, "b"), "124")
-        probe.return_value = -1
-        attempt()
-        stop.assert_not_called()
-        probe.return_value = -2
-        attempt()
-        attempt()
+        import errno
+        mark = dd / "awg-control-awgmain.last"
+        with patch.object(os, "pidfd_open", side_effect=OSError(errno.ENOSYS, "unsupported"), create=True):
+            tools.control_repair("awgmain", (99999999, "b"), "124")
+            probe.return_value = -1
+            attempt()
+            probe.return_value = -2
+            (stats / "rx_bytes").write_text("125")
+            attempt()
+            stop.assert_not_called()
+            (stats / "rx_bytes").write_text("124")
+            assert not mark.exists()
+        pidfd = hasattr(os, "pidfd_open") and hasattr(tools.signal, "pidfd_send_signal")
+        if pidfd:
+            fd = os.open(os.devnull, os.O_RDONLY)
+            with patch.object(os, "pidfd_open", return_value=fd), patch.object(tools.signal, "pidfd_send_signal") as send:
+                attempt()
+                send.assert_called_once_with(fd, tools.signal.SIGTERM)
+                stop.assert_not_called()
+                up.assert_not_called()  # a replacement interface is present
+            try:
+                os.fstat(fd)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("pidfd leaked")
+            mark.unlink()
+        with patch.object(os, "pidfd_open", side_effect=OSError(errno.ENOSYS, "unsupported"), create=True), \
+                patch.object(os, "listdir", return_value=[]):
+            attempt()
+            attempt()
         stop.assert_called_once_with(99999999, tools.signal.SIGTERM)
         up.assert_called_once_with("awgmain", timeout=40, locked=True)
+    with patch.object(tools, "env", return_value={"AUTO_TUNE_RECOVERY": "yes"}), \
+            patch.object(tools, "run") as command:
+        Path(tools.RECOVERY_F).write_text('{"last":{"awgmain":"invalid"}}')
+        tools.recovery_tick()
+        command.assert_not_called()
     assert "AWG watchdog" in (dd / "failover.log").read_text()
     print("OK owner, traffic, repeated timeout, one targeted restart and cooldown")

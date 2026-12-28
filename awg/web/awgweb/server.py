@@ -438,10 +438,15 @@ def recovery_monitor():
                     if os.path.exists(XUI_RECOVERY_F):
                         xui_recovery_rollback()
                         ev_add("tune", "отложенный откат 3x-ui завершён")
-            control_tick()
-            recovery_tick()
         except (ValueError, KeyError, OSError, TunnelBusy) as exc:
-            print("Восстановление туннеля: %s" % exc, file=sys.stderr, flush=True)
+            print("Откат 3x-ui: %s" % exc, file=sys.stderr, flush=True)
+            continue
+        for tick in (control_tick, recovery_tick):
+            try:
+                tick()
+            except Exception as exc:
+                # Один сбой фоновой проверки не должен навсегда остановить монитор.
+                print("%s: %s" % (tick.__name__, type(exc).__name__), file=sys.stderr, flush=True)
 
 
 def cli():

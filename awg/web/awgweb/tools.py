@@ -421,7 +421,7 @@ def control_idle(t):
     st = state()
     stamp = st.get("UPDATED", "")
     if (not stamp.isdigit() or not 0 <= now() - int(stamp) <= 60 or
-            not st.get("ACTIVE") or t in active_tunnels() or st.get("FORCED") == t or
+            not st.get("ACTIVE") or st["ACTIVE"] == t or t in active_tunnels() or st.get("FORCED") == t or
             st.get("WAN_FALLBACK") == "1" or os.path.exists(SIM_F)):
         return False
     for family in ("-4", "-6"):
@@ -430,6 +430,32 @@ def control_idle(t):
                      for row in rows.splitlines()):
             return False
     return True
+
+
+def _signal_idle_owner(t, owner, rx, mark):
+    # Привязываемся к процессу до последней сверки. Если PID переиспользован,
+    # сигнал через pidfd никогда не попадёт другому процессу.
+    fd = None
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            fd = os.pidfd_open(owner[0])
+        except OSError as exc:
+            import errno
+            if exc.errno != errno.ENOSYS:
+                raise
+    try:
+        if (not control_idle(t) or control_owner(t) != owner or
+                read_file(os.path.join(SYSNET, t, "statistics/rx_bytes")).strip() != rx):
+            return False
+        write_secure(mark, str(now()))
+        if fd is None:  # Python 3.7–3.8 или ядро без pidfd
+            os.kill(owner[0], signal.SIGTERM)
+        else:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        return True
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def control_repair(t, owner, rx):
@@ -448,23 +474,21 @@ def control_repair(t, owner, rx):
             if not all(re.search(r"^\s*" + key + r"\s*=\s*\S", profile, re.I | re.M)
                        for key in ("Address", "PrivateKey", "PublicKey", "Endpoint")):
                 return
-            if (not control_idle(t) or control_owner(t) != owner or
-                    read_file(os.path.join(SYSNET, t, "statistics/rx_bytes")).strip() != rx):
-                return
-            # Не посылаем сигнал PID, если за время проверок процесс сменился.
-            write_secure(mark, str(now()))
-            control_event(t, "таймаут управления подтверждён, перезапуск неактивного процесса")
             try:
-                if control_owner(t) != owner:
-                    control_event(t, "владелец сокета изменился, перезапуск отменён")
+                if not _signal_idle_owner(t, owner, rx, mark):
                     return
-                os.kill(owner[0], signal.SIGTERM)
+                control_event(t, "таймаут управления подтверждён, перезапуск неактивного процесса")
                 for _ in range(50):
                     if not os.path.exists("/proc/%d" % owner[0]):
                         break
                     time.sleep(0.1)
                 else:
                     control_event(t, "процесс не остановился, требуется проверка")
+                    return
+                # up.sh удаляет существующий интерфейс. Не затрагиваем замену,
+                # если за время ожидания её уже запустил другой процесс.
+                if t in os.listdir(SYSNET):
+                    control_event(t, "исчезновение интерфейса не подтверждено, запуск отменён")
                     return
                 rc, _ = up_tunnel(t, timeout=40, locked=True)
                 if rc or run([os.path.join(DD, "awg"), "show", t, "latest-handshakes"], timeout=3)[0] or not link_exists(t):
@@ -493,7 +517,10 @@ def control_tick():
         _CONTROL_BAD[t] = (owner, rx, now())
         if (owner and rx.isdigit() and previous and previous[:2] == (owner, rx)
                 and 45 <= now() - previous[2] <= 180):
-            control_repair(t, owner, rx)
+            try:
+                control_repair(t, owner, rx)
+            except (BlockingIOError, TunnelBusy):
+                continue
 
 
 def recovery_tick():
@@ -511,6 +538,11 @@ def recovery_tick():
         rec = {}
     bad = rec.get("bad", {}) if isinstance(rec.get("seen"), int) and 0 <= t0 - rec["seen"] <= 150 else {}
     last = rec.get("last", {})
+    # Валидный JSON может всё равно содержать не словарь или битые метки времени.
+    if not isinstance(bad, dict) or not isinstance(last, dict):
+        return
+    if any(type(ts) is not int or ts < 0 for stamps in (bad, last) for ts in stamps.values()):
+        return
     active = active_tunnels()
     eligible = [t for t in tunnels(e) if t not in active and not is_xray(t)]
     ages = {t: hs_age(t) for t in eligible}
