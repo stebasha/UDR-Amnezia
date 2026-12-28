@@ -98,6 +98,42 @@ check("run: ввод, код возврата, нет команды", C.run(["c
 import awgweb.data as D  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
+# Один и тот же опрос не должен порождать по пулу процессов на каждую вкладку и фоновый поток.
+barrier = Barrier(3, timeout=5)
+with patch.object(C, "_HS_LAST", (0.0, {})), patch.object(C, "time") as clock, \
+     patch.object(C, "_read_handshakes", return_value={"awgmain": -2, "awgbackup": 7}) as collect:
+    def timestamp():
+        if collect.call_count == 0:
+            barrier.wait()
+            return 10.0
+        return 11.0
+
+    clock.monotonic.side_effect = timestamp
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda _: C.hs_all(), range(3)))
+    results[0].clear()
+    check("один опрос на три одновременных запроса, независимые результаты",
+          collect.call_count == 1 and results[1] == results[2] == {"awgmain": -2, "awgbackup": 7})
+    C.hs_all()
+    check("следующая проверка получает свежие данные", collect.call_count == 2)
+
+health = dict(checks=[], cores=4, temp_max=None, mem={"used_pct": 5}, level="ok", conntrack={})
+order = ["awgalt1", "awgbackup", "awgmain", "awgalt2"]
+cfg = {"MAIN": "awgmain", "BACKUP": "awgbackup", "TUNNELS_EXTRA": "awgalt1 awgalt2"}
+with patch.object(D, "env", return_value=cfg), patch.object(D, "link_exists", return_value=True) as link, \
+     patch.object(D, "tunnel_order", return_value=order) as priority, patch.object(C, "tunnel_order", side_effect=AssertionError), \
+     patch.object(D, "svc_states", return_value=dict.fromkeys(D.SERVICES, True)), patch.object(D, "wan_if", return_value=""), \
+     patch.object(D, "disk_free_mb", return_value=100), patch.object(D, "health_cached", return_value=health), patch.object(D, "labels", return_value={}) as labels, \
+     patch.object(D, "events", return_value=[]) as events, patch.object(D, "hs_all", return_value={"awgmain": -2, "awgalt1": 10}):
+    ov = D.overview()
+    check("обзор: один снимок приоритетов, названий и событий, одна проверка каждого интерфейса",
+          priority.call_count == labels.call_count == events.call_count == 1 and link.call_count == 4)
+    check("обзор: совпадают порядок карточек, роли и список перестановки",
+          ov["swap_order"] == [x["name"] for x in ov["tunnels"]] == order and
+          [x["role"] for x in ov["tunnels"]] == ["main", "backup", "extra", "extra"])
+    check("обзор: таймаут управления не скрывает исправные резервы",
+          [x["status"] for x in ov["tunnels"]] == ["standby", "nohs", "stalled", "nohs"])
+
 with patch.object(D, "run", return_value=(1, "100% packet loss")):
     check("MTU: молчание ICMP не считается превышением MTU", D.probe_tunnel_mtu("awgmain", 1420, ["1.1.1.1"]) == "unverified")
 with patch.object(D, "run", side_effect=lambda cmd, timeout: (0, "") if cmd[-2] == "56" else (1, "")):
@@ -287,5 +323,14 @@ with patch.object(C.time, "monotonic", return_value=100):
 with patch.object(C.time, "monotonic", return_value=161):
     check("лимит API: окно истекло, неактивные адреса удалены",
           rate.allow("new", True) == 0 and list(rate.q) == ["new"])
+import awgweb.settings as settings
+C.write_secure(settings.BK_F, 'BK_AUTO="weekly"\n')
+C.write_secure(settings.BK_PASS_F, "previous-test-value\n")
+with patch.object(settings, "run", side_effect=[(1, ""), (0, "")]) as apply_timer:
+    result = settings.api_backup_auto_set(None, {"auto": "daily", "pass": "new-test-value"})
+    check("сбой таймера возвращает прежнее расписание и пароль",
+          not result["ok"] and apply_timer.call_count == 2 and
+          C.read_file(settings.BK_F) == 'BK_AUTO="weekly"\n' and
+          C.read_file(settings.BK_PASS_F) == "previous-test-value\n")
 print("core: %d ошибок" % len(FAILS))
 sys.exit(1 if FAILS else 0)

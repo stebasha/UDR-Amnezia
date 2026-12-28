@@ -224,7 +224,7 @@
 
   // ===================================================================== общие куски
   const STATUS = {
-    active: ['ok', T('Активен')], standby: ['accent', T('Резерв')], nohs: ['warn', T('Нет handshake')], down: ['crit', T('Выключен')],
+    active: ['ok', T('Активен')], standby: ['accent', T('Резерв')], stalled: ['crit', T('Процесс не отвечает')], nohs: ['warn', T('Нет handshake')], down: ['crit', T('Выключен')],
   };
   const ROLE = { main: T('Основной'), backup: T('Запасной'), extra: T('Дополнительный') };
   const EVT = {
@@ -234,7 +234,7 @@
     drift: ['crit', 'alert', T('PBR изменён')], reboot: ['warn', 'power', T('Перезагрузка')], firmware: ['accent', 'download', T('Прошивка')], backup: ['ok', 'archive', T('Копия')], vps: ['accent', 'server', 'VPS'],
     tune: ['accent', 'shield', T('Автоподбор')], lists: ['accent', 'layers', T('Списки')],
   };
-  function dotFor(st) { return { active: 'ok pulse', standby: 'ok', nohs: 'warn', down: 'crit' }[st] || ''; }
+  function dotFor(st) { return { active: 'ok pulse', standby: 'ok', stalled: 'crit', nohs: 'warn', down: 'crit' }[st] || ''; }
   function evRow(e) {
     const m = EVT[e.type] || ['', 'info', e.type];
     return el('div', { class: 'ev' },

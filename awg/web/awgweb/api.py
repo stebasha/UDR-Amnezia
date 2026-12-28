@@ -18,9 +18,9 @@ def api_health(h, q):
 
 def api_overview(h, q):
     with _OV_LOCK:          # несколько вкладок не умножают нагрузку на роутер
-        if _OV["v"] is None or time.time() - _OV["t"] > 2:
+        if _OV["v"] is None or time.monotonic() - _OV["t"] > 2:
             _OV["v"] = overview()
-            _OV["t"] = time.time()
+            _OV["t"] = time.monotonic()
         return _OV["v"]
 
 

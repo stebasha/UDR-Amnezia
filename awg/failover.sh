@@ -187,6 +187,8 @@ ev(){ local t; epoch t; echo "$t|$1|$RT$2" >> "$EVF"; if [ "$(wc -l < "$EVF")" -
 # операторов не ходит, поэтому он вторым). Канал мёртв, только если не ответил никто.
 declare -A RXL CHKT
 check(){
+  # Кэш другого сторожа не доказывает, что интерфейс ещё существует.
+  [ -z "$STOP" ] && link_up "$1" || return 1
   [ "$1" = "$MAIN" ] && [ -e "$SIM" ] && return 1
   recovering "$1" && return 1
   local t c rx now
@@ -207,10 +209,14 @@ check(){
   { read -r ts < "$okf"; } 2>/dev/null; epoch now
   if [ "${2:-}" != fresh ] && [[ $ts =~ ^[0-9]+$ ]] && [ $((now - ts)) -ge 0 ] && [ $((now - ts)) -lt "$INTERVAL" ]; then CHKT[$1]=$now; return 0; fi
   for t in $TARGETS; do
+    [ -n "$STOP" ] && return 1
     c=$(curl -sk -o /dev/null --connect-timeout 3 -m 5 --interface "$1" -w '%{http_code}' "https://$t/" 2>/dev/null)
-    [ -n "$c" ] && [ "$c" != 000 ] && { chk_ok "$1"; return 0; }
+    [ -z "$STOP" ] && [ -n "$c" ] && [ "$c" != 000 ] && { chk_ok "$1"; return 0; }
   done
-  for t in $TARGETS; do ping -I "$1" -c 1 -W 2 "$t" >/dev/null 2>&1 && { chk_ok "$1"; return 0; }; done
+  for t in $TARGETS; do
+    [ -n "$STOP" ] && return 1
+    ping -I "$1" -c 1 -W 2 "$t" >/dev/null 2>&1 && [ -z "$STOP" ] && { chk_ok "$1"; return 0; }
+  done
   return 1
 }
 chk_ok(){ epoch "CHKT[$1]"; printf '%s\n' "${CHKT[$1]}" > "$RUNDIR/awg-chk-$1" 2>/dev/null; }
@@ -228,6 +234,7 @@ declare -A ICMP_SEEN QLOSS QRTT QMETH
 probe_tcp(){
   local i=$1 t c ok=0 n=0 sum=0
   for t in $TARGETS; do
+    [ -n "$STOP" ] && break
     n=$((n+1))
     c=$(curl -sk -o /dev/null --connect-timeout 2 -m 3 --interface "$i" -w '%{time_connect}' "https://$t/" 2>/dev/null)
     case "$c" in ""|0|0.000000|0,000000) continue;; esac
@@ -239,6 +246,7 @@ probe_tcp(){
 declare -A ICMP_OFF ICMP_MISS
 probe(){
   local i=$1 out l r now
+  [ -n "$STOP" ] && stop_now
   epoch now
   # ICMP через этот туннель не ходит, а TCP ходит — 5 пингов (~2,5 с) каждую пробу не тратим полчаса
   if [ "${ICMP_SEEN[$i]:-0}" != 1 ] && [ "$now" -lt "${ICMP_OFF[$i]:-0}" ]; then
@@ -269,6 +277,7 @@ probe(){
       [ "${ICMP_MISS[$i]}" -ge 2 ] && { ICMP_OFF[$i]=$((now + 1800)); ICMP_MISS[$i]=0; }
     fi
   fi
+  [ -n "$STOP" ] && stop_now
   [ "${QLOSS[$i]}" -ge "$QUALITY_LOSS" ] && return 0
   [ "$QUALITY_RTT" -gt 0 ] && [ "${QRTT[$i]}" -ge "$QUALITY_RTT" ] && return 0
   return 1
@@ -390,6 +399,7 @@ declare -A NEXT_TRY
 ensure_tunnels(){
   local i now; epoch now
   for i in "${TUNS[@]}"; do
+    [ -n "$STOP" ] && stop_now
     link_up "$i" && continue
     recovering "$i" && continue
     [ "${NEXT_TRY[$i]:-0}" -gt "$now" ] && continue
@@ -788,6 +798,7 @@ while true; do
     fi
   fi
 
+  [ -n "$STOP" ] && stop_now
   if [ "$wan_active" = 1 ]; then
     # Возвращаемся сразу на первый доступный туннель. Между проверками WAN остаётся доступен.
     recovery=-1
@@ -823,6 +834,7 @@ while true; do
             forced=$f
           fi
         else
+          [ -n "$STOP" ] && stop_now
           log "ручное переключение на $f отклонено: канал не отвечает"; ev refused "канал $f не отвечает"; rm -f "$FORCEF"
         fi
       fi
@@ -841,6 +853,7 @@ while true; do
     fails=$((fails+1))
   fi
 
+  [ -n "$STOP" ] && stop_now
   if [ $fails -ge $FAIL_MAX ]; then
     if [ -n "$forced" ]; then
       log "канал $forced (выбран вручную) не отвечает: возвращаю автоматический режим"; rm -f "$FORCEF"; forced=""
@@ -863,6 +876,7 @@ while true; do
       fi
       break
     done
+    [ -n "$STOP" ] && stop_now
     if [ "$fails" -ge "$FAIL_MAX" ]; then
       if [ "$both_flag" -eq 0 ]; then
         both_flag=1
@@ -905,6 +919,7 @@ while true; do
     done
   fi
 
+  [ -n "$STOP" ] && stop_now
   # ---- DNS через активный туннель, раз в минуту (только наблюдение: канал из-за DNS не переключаем) ----
   if [ $fails -eq 0 ] && [ $(( now - ${last_dns:-0} )) -ge 60 ]; then last_dns=$now; dns_probe "${TUNS[$idx]}"; fi
 
@@ -929,6 +944,7 @@ while true; do
     fi
   fi
 
+  [ -n "$STOP" ] && stop_now
   [ "$wan_active" = 1 ] || set_active "$idx"
   # UniFi пересоздал профиль-«рельсу» с другой меткой или таблицей: сторож работает со старыми — предупредить один раз
   if [ -n "$RAIL_IF" ] && [ $(( now - ${last_drift:-0} )) -ge 60 ]; then

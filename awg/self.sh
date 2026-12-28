@@ -74,7 +74,7 @@ EPF=${AWG_RUN:-/run}/awg-self.endpoints
 endpoints(){
   local f ep h c
   {
-    "$DD/awg" show all endpoints 2>/dev/null | awk '{print $3}'; wg show all endpoints 2>/dev/null | awk '{print $3}'; echo "$VPS_IP"
+    timeout -k 1 4 "$DD/awg" show all endpoints 2>/dev/null | awk '{print $3}'; wg show all endpoints 2>/dev/null | awk '{print $3}'; echo "$VPS_IP"
     cat "$EPF" 2>/dev/null
     cat "$DD"/xray/*.server 2>/dev/null          # серверы туннелей VLESS (#42): адрес записывает панель
     for f in "$DD"/main.conf "$DD"/backup.conf "$DD"/client.conf $(for t in $TUNNELS_EXTRA; do echo "$DD/$t.conf"; done); do

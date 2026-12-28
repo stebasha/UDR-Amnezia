@@ -92,6 +92,10 @@ ck "адрес с ; отклонён" '! "$B" ship "$f" >/dev/null 2>&1 && [ ! -
 conf weekly 7 no "" "$T/vps/bk" 14 no
 "$B" timer >/dev/null
 ck "timer: еженедельно, юниты в systemd" 'grep -q "^OnCalendar=Sun " "$SYSD/awg-backup.timer" && grep -q "^Persistent=true" "$SYSD/awg-backup.timer" && [ -f "$SYSD/awg-backup.service" ] && grep -q "enable --now awg-backup.timer" "$STUB/systemctl.log"'
+conf invalid 7 no "" "$T/vps/bk" 14 no
+ck "неверный режим не отключает таймер" '! "$B" timer >/dev/null && grep -q "^OnCalendar=Sun " "$SYSD/awg-backup.timer"'
+conf daily 7 no "" "$T/vps/bk" 14 no
+ck "ошибка systemd не принимается за успех" '! ( systemctl(){ return 1; }; export -f systemctl; "$B" timer >/dev/null )'
 conf no 7 no "" "$T/vps/bk" 14 no
 "$B" timer >/dev/null
 ck "timer: выключено — юниты убраны" '[ ! -e "$SYSD/awg-backup.timer" ] && [ ! -e "$SYSD/awg-backup.service" ]'
@@ -158,5 +162,11 @@ pre=$(find "$DD/backups" -maxdepth 1 -name 'pre-restore-*.tgz' -print -quit)
 ck "снапшот успешного восстановления содержит прежние настройки" '[ -n "$pre" ] && tar xOzf "$pre" awg.env | cmp -s - "$E/awg.env.before"'
 mkdir "$T/empty"
 ck "восстановление на чистой установке" 'DD="$T/empty" "$B" restore "$E/good.tgz" >/dev/null 2>&1 && grep -qx "MAIN=awgmain" "$T/empty/awg.env"'
+mkdir -p "$DD/route.d" "$DD/xray"
+echo 'TABLE=179' > "$DD/route.d/iot.env"
+echo 'rail' > "$DD/rail.conf"
+for part in vless.json awgalt1.json awgalt1.info awgalt1.server xray.log; do echo "$part" > "$DD/xray/$part"; done
+ck "копия содержит один rail.conf, без журнала Xray и пароля" '"$B" create --plain -o "$T/full.tgz" >/dev/null && [ "$(tar tzf "$T/full.tgz" | grep -cx rail.conf)" = 1 ] && ! tar tzf "$T/full.tgz" | grep -Eq "xray.log|backup.pass"'
+ck "восстановление маршрута и Xray" 'DD="$T/empty" "$B" restore "$T/full.tgz" >/dev/null && cmp "$DD/route.d/iot.env" "$T/empty/route.d/iot.env" && cmp "$DD/xray/vless.json" "$T/empty/xray/vless.json" && cmp "$DD/xray/awgalt1.info" "$T/empty/xray/awgalt1.info" && cmp "$DD/xray/awgalt1.server" "$T/empty/xray/awgalt1.server" && [ "$(stat -c %a "$T/empty/xray/awgalt1.json")" = 600 ]'
 echo "== backup: ошибок $fails"
 [ $fails = 0 ]

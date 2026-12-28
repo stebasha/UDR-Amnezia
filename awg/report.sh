@@ -59,7 +59,7 @@ s(){ echo; echo "===== $* ====="; }
   done
   s "Состояние сторожа"; cat /run/awg-state 2>/dev/null
   s "Туннели"
-  for t in ${MAIN:-awgmain} ${BACKUP:-} ${TUNNELS_EXTRA:-}; do "$DD/awg" show "$t" 2>&1 | grep -v -i 'private key' ; done
+  for t in ${MAIN:-awgmain} ${BACKUP:-} ${TUNNELS_EXTRA:-}; do timeout -k 1 4 "$DD/awg" show "$t" 2>&1 | grep -v -i 'private key' ; done
   ip -br link 2>/dev/null | grep -E '^(awg|wg)'
   s "ip rule"; ip -4 rule show
   s "Таблица PBR ${TABLE:-?}"; [ -n "$TABLE" ] && ip -4 route show table "$TABLE"

@@ -378,6 +378,151 @@ def autotune_state():
 RECOVERY_F = os.path.join(DD, "recovery.json")
 
 
+# Два последовательных таймаута у одного процесса, затем повторная проверка под замками.
+_CONTROL_BAD = {}
+
+
+def control_event(t, message):
+    text = t + " " + message
+    ev_add("control", text)
+    try:
+        with open(os.path.join(DD, "failover.log"), "a", encoding="utf-8") as log:
+            log.write(time.strftime("%F %T") + " AWG watchdog: " + text + "\n")
+    except OSError:
+        pass
+
+
+def control_owner(t):
+    # Не доверяем имени процесса или pid-файлу. Нужны слушающий сокет, свой exe и TUN.
+    rc, out = run(["ss", "-xlnp"], timeout=3)
+    if rc:
+        return None
+    ids = [m.group(1) for line in out.splitlines()
+           if any(path in line.split() for path in ("/run/amneziawg/" + t + ".sock",
+                                                     "/var/run/amneziawg/" + t + ".sock"))
+           for m in re.finditer(r'"amneziawg-go",pid=(\d+),', line)]
+    if len(ids) != 1:
+        return None
+    root = "/proc/" + ids[0]
+    try:
+        if not os.path.samefile(root + "/exe", os.path.join(DD, "amneziawg-go")):
+            return None
+        if read_file(root + "/cmdline").split("\0")[1:] != [t, ""]:
+            return None
+        if not any(re.search(r"^iff:\s+" + re.escape(t) + "$", read_file(root + "/fdinfo/" + fd), re.M)
+                   for fd in os.listdir(root + "/fdinfo")):
+            return None
+        return int(ids[0]), read_file(root + "/stat").split()[21]
+    except (OSError, IndexError):
+        return None
+
+
+def control_idle(t):
+    st = state()
+    stamp = st.get("UPDATED", "")
+    if (not stamp.isdigit() or not 0 <= now() - int(stamp) <= 60 or
+            not st.get("ACTIVE") or st["ACTIVE"] == t or t in active_tunnels() or st.get("FORCED") == t or
+            st.get("WAN_FALLBACK") == "1" or os.path.exists(SIM_F)):
+        return False
+    for family in ("-4", "-6"):
+        rc, rows = run(["ip", family, "route", "show", "table", "all", "dev", t], timeout=3)
+        if rc or any(not row.startswith(("local ", "multicast ", "anycast fe80:", "fe80:"))
+                     for row in rows.splitlines()):
+            return False
+    return True
+
+
+def _signal_idle_owner(t, owner, rx, mark):
+    # Привязываемся к процессу до последней сверки. Если PID переиспользован,
+    # сигнал через pidfd никогда не попадёт другому процессу.
+    fd = None
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            fd = os.pidfd_open(owner[0])
+        except OSError as exc:
+            import errno
+            if exc.errno != errno.ENOSYS:
+                raise
+    try:
+        if (not control_idle(t) or control_owner(t) != owner or
+                read_file(os.path.join(SYSNET, t, "statistics/rx_bytes")).strip() != rx):
+            return False
+        write_secure(mark, str(now()))
+        if fd is None:  # Python 3.7–3.8 или ядро без pidfd
+            os.kill(owner[0], signal.SIGTERM)
+        else:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        return True
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def control_repair(t, owner, rx):
+    mark = os.path.join(RUN, "awg-control-" + t + ".last")
+    with open(os.path.join(RUN, "awg-recovery-" + t + ".lock"), "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with tunnel_lock(t, wait=0) as lock:
+            last = read_file(mark, "0").strip()
+            if not lock.f or not last.isdigit() or now() - int(last) < 3600:
+                return
+            e = env()
+            if (t not in tunnels(e) or is_xray(t) or e.get("AUTO_CONTROL_RECOVERY", "yes") != "yes"
+                    or not control_idle(t) or hs_age(t) != -2):
+                return
+            profile = read_file(conf_path(t, e))
+            if not all(re.search(r"^\s*" + key + r"\s*=\s*\S", profile, re.I | re.M)
+                       for key in ("Address", "PrivateKey", "PublicKey", "Endpoint")):
+                return
+            try:
+                if not _signal_idle_owner(t, owner, rx, mark):
+                    return
+                control_event(t, "таймаут управления подтверждён, перезапуск неактивного процесса")
+                for _ in range(50):
+                    if not os.path.exists("/proc/%d" % owner[0]):
+                        break
+                    time.sleep(0.1)
+                else:
+                    control_event(t, "процесс не остановился, требуется проверка")
+                    return
+                # up.sh удаляет существующий интерфейс. Не затрагиваем замену,
+                # если за время ожидания её уже запустил другой процесс.
+                if t in os.listdir(SYSNET):
+                    control_event(t, "исчезновение интерфейса не подтверждено, запуск отменён")
+                    return
+                rc, _ = up_tunnel(t, timeout=40, locked=True)
+                if rc or run([os.path.join(DD, "awg"), "show", t, "latest-handshakes"], timeout=3)[0] or not link_exists(t):
+                    control_event(t, "восстановить интерфейс не удалось")
+                else:
+                    control_event(t, "интерфейс поднят, доступность проверит сторож")
+            except OSError:
+                control_event(t, "ошибка восстановления процесса")
+
+
+def control_tick():
+    e = env()
+    if e.get("AUTO_CONTROL_RECOVERY", "yes") != "yes":
+        _CONTROL_BAD.clear()
+        return
+    stalled = {t for t, age in hs_all().items() if age == -2 and NAME_RE.fullmatch(t)}
+    for t in set(_CONTROL_BAD) - stalled:
+        _CONTROL_BAD.pop(t)
+        control_event(t, "таймаут управления больше не наблюдается")
+    for t in sorted(stalled):
+        owner = control_owner(t)
+        rx = read_file(os.path.join(SYSNET, t, "statistics/rx_bytes")).strip()
+        previous = _CONTROL_BAD.get(t)
+        if previous is None:
+            control_event(t, "процесс не отвечает на запрос управления")
+        _CONTROL_BAD[t] = (owner, rx, now())
+        if (owner and rx.isdigit() and previous and previous[:2] == (owner, rx)
+                and 45 <= now() - previous[2] <= 180):
+            try:
+                control_repair(t, owner, rx)
+            except (BlockingIOError, TunnelBusy):
+                continue
+
+
 def recovery_tick():
     """Запуск ограниченной попытки для действительно недоступного неактивного AmneziaWG."""
     e, st, t0 = env(), state(), now()
@@ -393,9 +538,15 @@ def recovery_tick():
         rec = {}
     bad = rec.get("bad", {}) if isinstance(rec.get("seen"), int) and 0 <= t0 - rec["seen"] <= 150 else {}
     last = rec.get("last", {})
+    # Валидный JSON может всё равно содержать не словарь или битые метки времени.
+    if not isinstance(bad, dict) or not isinstance(last, dict):
+        return
+    if any(type(ts) is not int or ts < 0 for stamps in (bad, last) for ts in stamps.values()):
+        return
     active = active_tunnels()
     eligible = [t for t in tunnels(e) if t not in active and not is_xray(t)]
-    lost = {t for t in eligible if hs_age(t) not in range(181) or st.get("LOSS_" + t) == "100"}
+    ages = {t: hs_age(t) for t in eligible}
+    lost = {t for t, age in ages.items() if age != -2 and (age not in range(181) or st.get("LOSS_" + t) == "100")}
     offline = {t: bad.get(t, t0) for t in eligible if t in lost}
     for t, since in sorted(offline.items(), key=lambda item: item[1]):
         if t0 - since < 900 or t0 - last.get(t, 0) < 86400:
@@ -459,6 +610,9 @@ def autotune_tick():
             bad.pop(t, None)
             continue
         hs = hs_age(t)
+        if hs == -2:
+            bad.pop(t, None)
+            continue
         lv = state().get("LOSS_" + t, "")
         loss = float(lv) if re.match(r"^[0-9]+(\.[0-9]+)?$", lv) else None
         if hs < 0 or hs > 180 or (loss is not None and loss >= lim):

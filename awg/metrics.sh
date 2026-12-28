@@ -26,7 +26,13 @@ collect(){
   printf -v now '%(%s)T' -1
   # одним вызовом: handshake всех туннелей, счётчики событий, активность служб (раз в 15 с — без лишних процессов)
   while read -r t _ ts; do [[ $ts =~ ^[0-9]+$ ]] || continue; [ -z "${HS[$t]:-}" ] || [ "$ts" -gt "${HS[$t]}" ] && HS[$t]=$ts; done \
-    < <($AWG show all latest-handshakes 2>/dev/null)
+    < <(if rows=$(timeout -k 1 3 "$AWG" show all latest-handshakes 2>/dev/null); then
+          printf '%s\n' "$rows"
+        else
+          for iface in $TUNS; do
+            timeout -k 1 2 "$AWG" show "$iface" latest-handshakes 2>/dev/null | awk -v t="$iface" '{print t,$1,$2}'
+          done
+        fi)
   # счётчики событий пересчитываются, только когда журнал событий изменился (обычно — раз в часы, а не каждые 15 с)
   local evsz; evsz=$(stat -c '%s.%Y' "$DD/events.log" 2>/dev/null)
   if [ "$evsz" != "${EV_STAMP:-}" ]; then

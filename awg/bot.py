@@ -276,7 +276,7 @@ def scr_main(chat):
     for t in ov["tunnels"]:
         if t["active"]:
             continue
-        s = {"standby": "готов", "nohs": "нет handshake", "down": "выключен", "active": "активен"}[t["status"]]
+        s = {"standby": "готов", "stalled": "🔴 процесс не отвечает", "nohs": "нет handshake", "down": "выключен", "active": "активен"}[t["status"]]
         lines.append("%s %s — %s%s" % ("🛟" if t["role"] == "backup" else "➕", esc(t["label"] or t["name"]), s,
                                        " (%s)" % fa(t["handshake"]) if t["handshake"] >= 0 else ""))
     sy = ov.get("sys") or {}
@@ -306,7 +306,7 @@ def scr_tun(chat):
     lines = ["<b>🔀 Каналы</b> · порядок: основной → запасной → дополнительные", ""]
     rows = []
     for t in ov["tunnels"]:
-        mark = "✅" if t["active"] else {"standby": "⚪", "nohs": "🟡", "down": "🔴"}.get(t["status"], "⚪")
+        mark = "✅" if t["active"] else {"standby": "⚪", "stalled": "🔴", "nohs": "🟡", "down": "🔴"}.get(t["status"], "⚪")
         lines.append("%s <b>%s</b>%s — %s, handshake %s" % (mark, esc(t["name"]), " (%s)" % esc(t["label"]) if t["label"] else "",
                      {"main": "основной", "backup": "запасной", "extra": "доп."}[t["role"]], fa(t["handshake"])))
         rows.append([("%s %s" % (mark, t["label"] or t["name"]), "t:" + t["name"])])
@@ -330,7 +330,7 @@ def scr_tunnel(chat, name):
     port = t["endpoint"].rsplit(":", 1)[-1] if t["endpoint"] else "—"
     lines = ["<b>%s</b>%s" % (esc(t["name"]), " · " + esc(t["label"]) if t["label"] else ""),
              "Роль: %s · протокол %s" % ({"main": "основной", "backup": "запасной", "extra": "дополнительный"}[t["role"]], t["proto"]),
-             "Состояние: %s" % {"active": "✅ активен", "standby": "⚪ резерв, готов", "nohs": "🟡 нет handshake", "down": "🔴 выключен"}[t["status"]],
+             "Состояние: %s" % {"active": "✅ активен", "standby": "⚪ резерв, готов", "stalled": "🔴 процесс не отвечает", "nohs": "🟡 нет handshake", "down": "🔴 выключен"}[t["status"]],
              "Handshake: %s" % fa(t["handshake"]),
              "RTT / потери: %s мс / %s%%%s" % (t["rtt"] or "—", t["loss"] or "—", " (TCP)" if t.get("qm") == "tcp" else ""),
              "DNS через туннель: %s" % {"1": "работает", "0": "нет ответа"}.get(t["dns"], "—"),
@@ -383,7 +383,7 @@ def scr_route(chat, rid):
     rows = []
     for i, n in enumerate(r["tunnels"]):
         t = tl.get(n, {})
-        mark = "✅" if n == r["active"] else {"standby": "⚪", "active": "⚪", "nohs": "🟡", "down": "🔴"}.get(t.get("status"), "⚪")
+        mark = "✅" if n == r["active"] else {"standby": "⚪", "active": "⚪", "stalled": "🔴", "nohs": "🟡", "down": "🔴"}.get(t.get("status"), "⚪")
         lines.append("%s %d. %s — handshake %s" % (mark, i + 1, esc(n), fa(t.get("handshake", -1))))
         if role(chat) == "admin" and n != r["active"] and t.get("status") not in (None, "down"):
             rows.append([("🔀 %s" % n, "rtq:%s:%s" % (rid, n))])

@@ -3,6 +3,7 @@
 
 import base64
 import collections
+import concurrent.futures
 import fcntl
 import getpass
 import hashlib
@@ -27,7 +28,7 @@ import time
 import urllib.parse
 import zlib
 
-VERSION = "1.16.1"
+VERSION = "1.16.3"
 DD = os.environ.get("DD", "/data/awg")
 WEBD = os.environ.get("AWG_WEBD", os.path.join(DD, "web"))
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -270,16 +271,18 @@ def tunnel_order(e=None):
     return [t for t in saved if t in eligible] + [t for t in eligible if t not in saved]
 
 
-def tunnel_roles(e=None):
+def tunnel_roles(e=None, order=None):
     e = e or env()
-    order = tunnel_order(e)
+    if order is None:
+        order = tunnel_order(e)
     backup = e.get("BACKUP", "")
     return order[0], order[1] if backup and backup in order else ""
 
 
-def tunnels(e=None):
+def tunnels(e=None, order=None):
     e = e or env()
-    order = tunnel_order(e)
+    if order is None:
+        order = tunnel_order(e)
     # Отдельные маршруты остаются видны для управления профилями.
     configured = [e.get("BACKUP")] + e.get("TUNNELS_EXTRA", "").split()
     return order + [t for t in configured if t and t not in order]
@@ -369,12 +372,13 @@ def check_conf(text):
 def hs_age(t):
     if is_xray(t):
         return chk_age(t)
-    rc, out = run([os.path.join(DD, "awg"), "show", t, "latest-handshakes"], timeout=5)
-    try:
-        ts = int(out.split()[1])
-    except (IndexError, ValueError):
-        return -1
-    return -1 if ts == 0 else max(0, now() - ts)
+    rc, out = run([os.path.join(DD, "awg"), "show", t, "latest-handshakes"], timeout=2)
+    if rc:
+        return -2 if rc == 124 else -1
+    stamps = [int(row[1]) for row in map(str.split, out.splitlines())
+              if len(row) == 2 and row[1].isdigit()]
+    ts = max(stamps, default=0)
+    return max(0, now() - ts) if ts else -1
 
 
 XD = os.path.join(DD, "xray")      # VLESS через Xray (#42): бинарник, подписки, конфиги туннелей
@@ -405,11 +409,32 @@ def chk_age(t):
     return max(0, now() - ts) if ts else -1
 
 
+_HS_LOCK = threading.Lock()
+_HS_LAST = (0.0, {})
+
+
 def hs_all():
-    """Возраст handshake всех туннелей одним вызовом awg (у интерфейса с несколькими peer — самый свежий). → {имя: сек | -1}
+    """Панель, история и монитор делят один опрос только при одновременных запросах."""
+    global _HS_LAST
+    requested = time.monotonic()
+    with _HS_LOCK:
+        if _HS_LAST[0] <= requested:
+            result = _read_handshakes()
+            _HS_LAST = time.monotonic(), result
+        return _HS_LAST[1].copy()
+
+
+def _read_handshakes():
+    """Возраст handshake всех туннелей одним вызовом awg (у интерфейса с несколькими peer — самый свежий). → {имя: сек | -1 нет handshake | -2 таймаут}
     У туннелей VLESS (#42) — возраст последней успешной проверки сторожем."""
-    out = run([os.path.join(DD, "awg"), "show", "all", "latest-handshakes"], timeout=5)[1]
+    rc, out = run([os.path.join(DD, "awg"), "show", "all", "latest-handshakes"], timeout=2)
     res = {t: chk_age(t) for t in xray_tunnels()}
+    if rc:
+        # Частичный stdout после таймаута недостоверен. Ограничиваем параллелизм на UDR.
+        names = [t for t in tunnels() if t not in res and NAME_RE.fullmatch(t)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            res.update(zip(names, pool.map(hs_age, names)))
+        return res
     for line in out.splitlines():
         p = line.split()
         if len(p) < 3 or not p[2].isdigit():
@@ -537,7 +562,8 @@ def audit(user, ip, action, detail=""):
 
 def labels():
     try:
-        return json.loads(read_file(LABELS_F, "{}"))
+        values = json.loads(read_file(LABELS_F, "{}"))
+        return values if isinstance(values, dict) else {}
     except ValueError:
         return {}
 

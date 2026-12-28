@@ -256,6 +256,11 @@ def api_backup_auto_get(h, q):
 
 
 def api_backup_auto_set(h, d):
+    with LOCK:
+        return _backup_auto_set(h, d)
+
+
+def _backup_auto_set(h, d):
     auto = str(d.get("auto", "no"))
     if auto not in ("no", "daily", "weekly"):
         raise ValueError("расписание: выключено, ежедневно или еженедельно")
@@ -281,13 +286,40 @@ def api_backup_auto_set(h, d):
     if pw:
         if len(pw) < 8 or len(pw) > 128 or re.search(r"[\x00-\x1f]", pw):
             raise ValueError("пароль автокопии: 8–128 символов")
-        write_secure(BK_PASS_F, pw + "\n", 0o600)
-    if auto != "no" and not (os.path.exists(BK_PASS_F) and os.path.getsize(BK_PASS_F) > 0):
-        raise ValueError("задайте пароль автокопии: без него копию не зашифровать")
-    write_secure(BK_F, "".join('%s="%s"\n' % kv for kv in (
-        ("BK_AUTO", auto), ("BK_KEEP", keep), ("BK_VPS", "yes" if vps else "no"), ("BK_VPS_HOST", host), ("BK_VPS_PORT", port),
-        ("BK_VPS_USER", user), ("BK_VPS_DIR", vdir), ("BK_VPS_KEEP", vkeep), ("BK_TG", "yes" if tg else "no"))), 0o600)
-    rc, out = run([os.path.join(DD, "backup.sh"), "timer"], timeout=30, env={"SYSD": SYSD})
+    previous = {}
+    for path in (BK_F, BK_PASS_F):
+        try:
+            with open(path, encoding="utf-8") as src:
+                previous[path] = src.read()
+        except FileNotFoundError:
+            previous[path] = None
+    timer = [os.path.join(DD, "backup.sh"), "timer"]
+    changed = []
+    try:
+        if pw:
+            write_secure(BK_PASS_F, pw + "\n", 0o600)
+            changed.append(BK_PASS_F)
+        if auto != "no" and not (os.path.exists(BK_PASS_F) and os.path.getsize(BK_PASS_F) > 0):
+            raise ValueError("задайте пароль автокопии: без него копию не зашифровать")
+        write_secure(BK_F, "".join('%s="%s"\n' % kv for kv in (
+            ("BK_AUTO", auto), ("BK_KEEP", keep), ("BK_VPS", "yes" if vps else "no"), ("BK_VPS_HOST", host), ("BK_VPS_PORT", port),
+            ("BK_VPS_USER", user), ("BK_VPS_DIR", vdir), ("BK_VPS_KEEP", vkeep), ("BK_TG", "yes" if tg else "no"))), 0o600)
+        changed.append(BK_F)
+        rc, out = run(timer, timeout=30, env={"SYSD": SYSD})
+        if rc:
+            raise OSError("timer")
+    except OSError:
+        for path in changed:
+            content = previous[path]
+            if content is not None:
+                write_secure(path, content, 0o600)
+            elif os.path.exists(path):
+                os.unlink(path)
+        if BK_F not in changed:
+            return {"ok": False, "msg": "Не удалось записать настройки автокопии."}
+        failed, _ = run(timer, timeout=30, env={"SYSD": SYSD})
+        return {"ok": False, "msg": "Ошибка расписания. " + (
+            "Проверьте awg-backup.timer, откат не подтверждён." if failed else "Предыдущие настройки восстановлены.")}
     h.act("backup-auto", {"auto": auto, "vps": vps, "tg": tg, "pass": bool(pw)})
     return {"ok": rc == 0, "msg": out.strip() or "сохранено"}
 

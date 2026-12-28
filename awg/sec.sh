@@ -63,7 +63,7 @@ traps(){  # SEC_TRAP_PORTS без открытых: роутер не долже
 
 # ------------------------------------------------------------------ страны туннелей
 tun_ips(){  # «имя адрес» серверов туннелей: работающие, затем из настроек (остановленный туннель страну не теряет)
-  { "$AWG" show all endpoints 2>/dev/null | awk '$1 !~ /^(wgsrv|wgclt)/ {sub(/:[0-9]+$/, "", $3); print $1, $3}'
+  { timeout -k 1 4 "$AWG" show all endpoints 2>/dev/null | awk '$1 !~ /^(wgsrv|wgclt)/ {sub(/:[0-9]+$/, "", $3); print $1, $3}'
     grep -H '' "$DD"/.endpoint-* 2>/dev/null | sed -E 's#^.*/\.endpoint-([^:]+):[^ ]* #\1 #'
     grep -HiE '^Endpoint *=' "$DD"/main.conf "$DD"/backup.conf "$DD"/awg*.conf 2>/dev/null \
       | sed -E 's#^.*/([^/:]+)\.conf:[^=]*= *([^:]+):.*#\1 \2#'

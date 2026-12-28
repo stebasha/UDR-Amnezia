@@ -72,7 +72,7 @@ vget(){ scp "${SCPO[@]}" "$VPS_USER@$VPS_HOST:$1" "$2"; }
 push_key(){  # push_key ПАРОЛЬ — положить ключ роутера в authorized_keys по паролю (один раз; пароль не сохраняется)
   local ap pub rc
   pub=$(cat "$RKEY.pub") || return 1
-  ap=$(mktemp "$DD/.askpass.XXXXXX"); printf '#!/bin/sh\nprintf "%%s\\n" "$AWG_SSH_PASS"\n' > "$ap"; chmod 700 "$ap"
+  ap=$(mktemp "$DD/.askpass.XXXXXX") || return 1; printf '#!/bin/sh\nprintf "%%s\\n" "$AWG_SSH_PASS"\n' > "$ap"; chmod 700 "$ap"
   # ssh спрашивает пароль через SSH_ASKPASS (без терминала); в аргументах и файлах пароля нет — только в окружении процесса
   AWG_SSH_PASS="$1" SSH_ASKPASS="$ap" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w ssh "${MGMT_OPTS[@]}" -p "$VPS_PORT" -o ConnectTimeout=15 \
     -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$DD/ssh/known_hosts" -o PubkeyAuthentication=no \
@@ -89,7 +89,7 @@ conf_of(){
   else case " $TUNNELS_EXTRA " in *" $1 "*) echo "$1.conf";; esac; fi
 }
 conf_get(){ awk -v k="$2" 'BEGIN{k=tolower(k)} { line=$0; sub(/\r$/,"",line); split(line,a,"="); key=a[1]; gsub(/[ \t]/,"",key) } tolower(key)==k { sub(/^[^=]*=[ \t]*/,"",line); print line; exit }' "$1"; }
-hs_age(){ local ts; ts=$("$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
+hs_age(){ local ts; ts=$(timeout -k 1 4 "$DD/awg" show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}'); if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi; }
 xui_tunnels(){  # туннели, привязанные к 3x-ui (#30, #32): их сервер — 3x-ui, а не awg-server
   [ -r "$DD/xui.json" ] || return 0
   python3 -c 'import json,sys
@@ -321,7 +321,7 @@ case "$cmd" in
       echo "$out" | tail -n 4 | sed 's/^/    │ /'
       [ $rc = 0 ] || die "настройка сервера не удалась"
     fi
-    tmpc=$(mktemp "$DD/.client.XXXXXX")
+    tmpc=$(mktemp "$DD/.client.XXXXXX") || die "не удалось создать временный файл или каталог"
     vget /root/awgbuild/client.conf "$tmpc" >/dev/null 2>&1 && grep -q '^\[Interface\]' "$tmpc" || { rm -f "$tmpc"; die "не удалось забрать конфиг клиента с VPS"; }
     say "· 5/6 туннель $name на роутере"
     python3 "$DD/web/panel.py" tunnel-add "$name" "$tmpc" "Свой VPS" 2>&1 | tail -n 3 | sed 's/^/    │ /'; rc=${PIPESTATUS[0]}
@@ -405,7 +405,7 @@ case "$cmd" in
     echo "$out" | tail -n 8 | sed 's/^/    │ /'
     vrun 'rm -f /root/awg-build-router.sh' >/dev/null 2>&1
     [ $rc = 0 ] || die "сборка на VPS не удалась (код $rc): роутер не тронут"
-    tmpd=$(mktemp -d "$DD/.bins.XXXXXX")
+    tmpd=$(mktemp -d "$DD/.bins.XXXXXX") || die "не удалось создать временный файл или каталог"
     for f in amneziawg-go awg SHA256SUMS BUILDINFO; do
       vget "/root/awgbuild/router/$f" "$tmpd/$f" >/dev/null 2>&1 || { rm -rf "$tmpd"; die "не удалось забрать $f с VPS"; }
     done
@@ -450,7 +450,7 @@ case "$cmd" in
     for k in Jc Jmin Jmax S1 S2 H1 H2 H3 H4; do
       v=$(conf_get "$CF" "$k" | tr -d ' \r'); [[ $v =~ ^[0-9]+$ ]] || die "в $CF нет числового $k (AWG 2.0 с диапазонами H — меняйте вручную)"
     done
-    tmpd=$(mktemp -d "$DD/.obf.XXXXXX"); OBFL=$tmpd/awg-obf.txt
+    tmpd=$(mktemp -d "$DD/.obf.XXXXXX") || die "не удалось создать временный файл или каталог"; OBFL=$tmpd/awg-obf.txt
     if [ -n "$of" ]; then
       for k in Jc Jmin Jmax S1 S2 H1 H2 H3 H4; do grep -qE "^$k = [0-9]{1,10}$" "$of" 2>/dev/null || { rm -rf "$tmpd"; die "в $of нет числового $k"; }; done
       grep -E '^(Jc|Jmin|Jmax|S1|S2|H1|H2|H3|H4) = [0-9]{1,10}$' "$of" > "$OBFL"

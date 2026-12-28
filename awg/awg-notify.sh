@@ -54,7 +54,7 @@ hs_age() {
     fi
     return
   fi
-  ts=$($AWG show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')
+  ts=$(timeout -k 1 4 $AWG show "$1" latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')
   if [ -z "$ts" ] || [ "$ts" = 0 ]; then echo -1; else echo $(( $(date +%s) - ts )); fi
 }
 fa() {
@@ -169,6 +169,9 @@ on_line() {
   # основного канала не идёт
   if [[ $l =~ ^[0-9-]+\ [0-9:]+\ маршрут\ ([a-z][a-z0-9]{0,11}):\  ]]; then rt=${BASH_REMATCH[1]}; evf=/dev/null; fi
   case "$l" in
+    *"AWG watchdog: "*)
+      title="🔧 Контроль процесса AmneziaWG"
+      extra="${l#*AWG watchdog: }" ;;
     *"Смена ролей: MAIN:"*)
       echo "$now|role-swap" >> "$evf"
       title="🔁 Роли MAIN и BACKUP изменены"

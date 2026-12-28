@@ -47,7 +47,7 @@ decrypt(){ openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env
 
 list_files(){  # относительные пути, входящие в копию (пароль автокопии backup.pass не входит)
   ( cd "$DD" || exit 1
-    ls -1 awg.env awg-roles *.conf telegram.env hooks.env ha.env backup.env vps.env vps.d/*.env xui.json rail.conf *.service *.sh VERSION motd.orig events.log .panel .audit .installer .manifest .units 2>/dev/null
+    ls -1 awg.env awg-roles *.conf telegram.env hooks.env ha.env backup.env vps.env vps.d/*.env route.d/*.env xray/vless.json xray/awg*.json xray/awg*.info xray/awg*.server xui.json *.service *.sh VERSION motd.orig events.log .panel .audit .installer .manifest .units 2>/dev/null
     ls -1 web/users.json web/web.conf web/labels.json web/cert.pem web/key.pem web/tokens.json 2>/dev/null
     [ $BINS = 1 ] && ls -1 awg amneziawg-go 2>/dev/null )
 }
@@ -99,7 +99,14 @@ pack_copy(){
   local archive=$1
   local -a files
   shift
+  local member
+  for member in web vps.d route.d xray; do
+    [ ! -L "$DD/$member" ] || return 1
+  done
   mapfile -t files < <(list_files)
+  for member in "${files[@]}"; do
+    [ -f "$DD/$member" ] && [ ! -L "$DD/$member" ] || return 1
+  done
   ( cd "$DD" && tar czf "$archive" "$@" -- "${files[@]}" )
 }
 
@@ -212,16 +219,27 @@ case "$cmd" in
     ;;
   timer)   # расписание строится из backup.env: так оно переживает обновление набора и прошивки (awg-restore вызывает timer)
     SYSD=${SYSD:-/etc/systemd/system}
-    case "$BK_AUTO" in daily) cal='*-*-* 04:20:00';; weekly) cal='Sun *-*-* 04:20:00';; *) cal="";; esac
+    case "$BK_AUTO" in daily) cal='*-*-* 04:20:00';; weekly) cal='Sun *-*-* 04:20:00';; no) cal="";; *) echo "неизвестное расписание"; exit 1;; esac
     if [ -z "$cal" ]; then
-      systemctl disable --now awg-backup.timer >/dev/null 2>&1; rm -f "$SYSD/awg-backup.timer" "$SYSD/awg-backup.service"
-      systemctl daemon-reload 2>/dev/null; echo "автокопия по расписанию выключена"; exit 0
+      if [ -e "$SYSD/awg-backup.timer" ]; then
+        systemctl disable --now awg-backup.timer >/dev/null 2>&1 || { echo "не удалось отключить таймер"; exit 1; }
+      fi
+      rm -f "$SYSD/awg-backup.timer" "$SYSD/awg-backup.service" || exit 1
+      systemctl daemon-reload || exit 1
+      echo "автокопия по расписанию выключена"; exit 0
     fi
     [ -f "$DD/awg-backup.service" ] || { echo "нет $DD/awg-backup.service"; exit 1; }
-    cp "$DD/awg-backup.service" "$SYSD/awg-backup.service"
-    printf '[Unit]\nDescription=AWG: резервная копия по расписанию (%s)\n\n[Timer]\nOnCalendar=%s\nRandomizedDelaySec=40min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' "$BK_AUTO" "$cal" > "$SYSD/awg-backup.timer"
-    chmod 644 "$SYSD/awg-backup.timer" "$SYSD/awg-backup.service"
-    systemctl daemon-reload 2>/dev/null; systemctl enable --now awg-backup.timer >/dev/null 2>&1
+    unit_tmp=$(mktemp -d "$SYSD/.awg-backup.XXXXXX") || exit 1
+    trap 'rm -rf -- "$unit_tmp"' EXIT
+    cp "$DD/awg-backup.service" "$unit_tmp/awg-backup.service" || exit 1
+    printf '[Unit]\nDescription=AWG: резервная копия по расписанию (%s)\n\n[Timer]\nOnCalendar=%s\nRandomizedDelaySec=40min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n' "$BK_AUTO" "$cal" > "$unit_tmp/awg-backup.timer" || exit 1
+    chmod 644 "$unit_tmp/awg-backup.timer" "$unit_tmp/awg-backup.service" || exit 1
+    for unit in awg-backup.service awg-backup.timer; do
+      mv -fT -- "$unit_tmp/$unit" "$SYSD/$unit" || exit 1
+    done
+    systemctl daemon-reload && systemctl enable --now awg-backup.timer >/dev/null 2>&1 || {
+      echo "не удалось применить расписание systemd"; exit 1
+    }
     echo "автокопия по расписанию: $([ "$BK_AUTO" = daily ] && echo ежедневно || echo еженедельно, в воскресенье) около 04:20–05:00"
     ;;
   list)
@@ -238,7 +256,7 @@ case "$cmd" in
     listing=$(tar tzf "$tmp") && details=$(tar tvzf "$tmp") || exit 1
     echo "содержимое копии:"; printf '%s\n' "$listing" | sed 's/^/  /'
     # в копии только обычные файлы с именами из набора: ссылка или путь «../» записали бы файл вне $DD
-    bad=$( { awk 'substr($1,1,1) != "-"' <<< "$details"; grep -vE '^((web|vps\.d)/)?[A-Za-z0-9._][A-Za-z0-9._-]*$' <<< "$listing"; grep -E '(^|/)\.\.?(/|$)' <<< "$listing"; } | head -n3)
+    bad=$( { awk 'substr($1,1,1) != "-"' <<< "$details"; grep -vE '^(((web|vps\.d)/)?[A-Za-z0-9._][A-Za-z0-9._-]*|route\.d/[A-Za-z0-9_-]+\.env|xray/(vless\.json|awg[a-z0-9]{1,10}\.(json|info|server)))$' <<< "$listing"; grep -E '(^|/)\.\.?(/|$)' <<< "$listing"; } | head -n3)
     if [ -z "$listing" ] || [ -n "$bad" ]; then echo "копия отклонена: в ней не только файлы настроек"; exit 1; fi
     if [ "$cmd" = verify ]; then echo "копия читается, пароль верный"; exit 0; fi
     stage=$work/files
@@ -252,7 +270,7 @@ case "$cmd" in
         exit 1
       fi
       case "$member" in
-        *.conf|awg.env|telegram.env|hooks.env|ha.env|backup.env|vps.env)
+        *.conf|*.env|xray/*|web/*.json|web/key.pem|xui.json|awg-roles)
           chmod 600 -- "$stage/$member" || exit 1;;
         awg|amneziawg-go) BINS=1;;
       esac

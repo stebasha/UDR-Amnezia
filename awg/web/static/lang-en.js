@@ -2,6 +2,7 @@
 'use strict';
 window.AWG_EN = {
   s: {
+ "Процесс не отвечает": "Process not responding",
  "Перевыпуск может отключить прежний файл в течение суток. Проверьте страну и резервный VPN.": "Reissuing may disable the old file within 24 hours. Check the country and backup VPN.",
  "Подтвердите действие паролем панели.": "Confirm with your panel password.",
  "Кабинет доступен только через WAN. Плановая проверка каждые 6 часов. При сбое используется общий кэш подписки на час.": "Dashboard requests use WAN only. Scheduled checks run every 6 hours. On failure each subscription shares a one-hour cache.",
