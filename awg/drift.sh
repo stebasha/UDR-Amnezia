@@ -49,7 +49,8 @@ whose(){  # строка правила → «наше» или «UniFi»
 compare(){
   [ -s "$BASE" ] || { echo "WARN   эталона нет: снимите его (drift.sh save), когда всё работает"; return 2; }
   local cur rc=0 l n=0
-  cur=$(mktemp); snap | grep -v '^#' > "$cur"
+  cur=$(mktemp) || return 2
+  snap | grep -v '^#' > "$cur" || { rm -f "$cur"; return 2; }
   while IFS= read -r l; do
     [ -n "$l" ] || continue
     echo "FAIL   пропало ($(whose "$l")): $l"; n=$((n+1)); rc=1

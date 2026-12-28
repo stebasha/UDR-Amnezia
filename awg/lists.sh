@@ -65,61 +65,90 @@ load_set(){  # load_set НАБОР ФАЙЛ — атомарно: временн
   ipset create "$s" hash:net family inet maxelem 262144 -exist 2>/dev/null || return 1
   ipset destroy "$s.new" 2>/dev/null
   { echo "create $s.new hash:net family inet maxelem 262144"; sed "s/^/add $s.new /" "$f"; } | ipset restore 2>/dev/null || { ipset destroy "$s.new" 2>/dev/null; return 1; }
-  ipset swap "$s.new" "$s" && ipset destroy "$s.new" 2>/dev/null
+  if ! ipset swap "$s.new" "$s"; then
+    ipset destroy "$s.new" 2>/dev/null
+    return 1
+  fi
+  ipset destroy "$s.new" 2>/dev/null || return 1
   echo "$n"
 }
 count(){ ipset list -t "$1" 2>/dev/null | sed -n 's/^Number of entries: //p'; }
-update(){
+update() (
   local force=$1 tmp u n c ok=1 gok=0 got=0 msg=""
-  mkdir -p "$LD"; chmod 700 "$LD"
+  mkdir -p "$LD" && chmod 700 "$LD" || return 1
   # одно обновление за раз: фоновое (awg-guard) и кнопка в панели не должны подменять наборы одновременно
-  if command -v flock >/dev/null; then exec 8>"$LD/.lock"; flock -n 8 || { say "обновление списков уже идёт"; return 0; }; fi
+  if command -v flock >/dev/null; then exec 8>"$LD/.lock" || return 1; flock -n 8 || { say "обновление списков уже идёт"; return 0; }; fi
   [ "$LISTS_MODE" = off ] && [ "$force" != --force ] && { say "списки выключены (LISTS_MODE=off)"; return 0; }
-  tmp=$(mktemp -d "$DD/.lists.XXXXXX")
+  tmp=$(mktemp -d "$DD/.lists.XXXXXX") || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  set -o pipefail
   if [ "$LISTS_MODE" = blocked ] || [ "$force" = --force ]; then
-    : > "$tmp/list.raw"
+    : > "$tmp/list.raw" || return 1
     for u in $LIST_URLS; do
-      if fetch "$u" "$tmp/one"; then cat "$tmp/one" >> "$tmp/list.raw"; got=$((got+1)); else say "▲ не скачался $u"; fi
+      if fetch "$u" "$tmp/one"; then cat "$tmp/one" >> "$tmp/list.raw" || return 1; got=$((got+1)); else say "▲ не скачался $u"; fi
     done
-    clean "$tmp/list.raw" > "$tmp/list"
+    clean "$tmp/list.raw" > "$tmp/list" || return 1
     n=$(wc -l < "$tmp/list")
     if [ "$got" -gt 0 ] && [ "$n" -ge "$MIN_LIST" ]; then
-      mv -f "$tmp/list" "$LD/blocked.cidr"; date +%s > "$LD/blocked.ts"; echo "$LIST_URLS" > "$LD/blocked.src"; msg="$msg заблокированное: $n;"
+      mv -f "$tmp/list" "$LD/blocked.cidr" || return 1; date +%s > "$LD/blocked.ts"; echo "$LIST_URLS" > "$LD/blocked.src"; msg="$msg заблокированное: $n;"
       say "✔ список заблокированного: $n сетей"
     else ok=0; say "✘ список заблокированного не обновлён (скачано источников: $got, сетей: $n) — остаётся прежний"; fi
   fi
-  if [ "$LISTS_MODE" = geoip ] || [ "$force" = --force ]; then
-    : > "$tmp/geo"; gok=0
+  if [ "$LISTS_MODE" = geoip ] || { [ "$force" = --force ] && [ -n "$(countries)" ]; }; then
+    : > "$tmp/geo" || return 1; gok=0
     for c in $(countries); do
       # shellcheck disable=SC2059
       if fetch "$(printf "$GEO_URL" "$c")" "$tmp/$c.raw"; then
-        clean "$tmp/$c.raw" > "$tmp/$c"; n=$(wc -l < "$tmp/$c")
-        if [ "$n" -ge "$MIN_GEO" ]; then mv -f "$tmp/$c" "$LD/geo-$c.cidr"; gok=$((gok + 1)); say "✔ ${c^^}: $n сетей"
+        clean "$tmp/$c.raw" > "$tmp/$c" || return 1; n=$(wc -l < "$tmp/$c")
+        if [ "$n" -ge "$MIN_GEO" ]; then mv -f "$tmp/$c" "$LD/geo-$c.cidr" || return 1; gok=$((gok + 1)); say "✔ ${c^^}: $n сетей"
         else ok=0; say "✘ ${c^^}: ответ не похож на список ($n строк) — остаётся прежний"; fi
       else ok=0; say "✘ ${c^^}: не скачался — остаётся прежний"; fi
-      [ -s "$LD/geo-$c.cidr" ] && cat "$LD/geo-$c.cidr" >> "$tmp/geo"
+      if [ -s "$LD/geo-$c.cidr" ]; then cat "$LD/geo-$c.cidr" >> "$tmp/geo" || return 1; fi
     done
     # файл — целиком через mv: «lists.sh load» сторожа не должен прочитать его наполовину записанным
-    sort -u "$tmp/geo" > "$tmp/geo.all" && mv -f "$tmp/geo.all" "$LD/geo.cidr"
+    [ -s "$tmp/geo" ] || return 1
+    sort -u "$tmp/geo" > "$tmp/geo.all" && mv -f "$tmp/geo.all" "$LD/geo.cidr" || return 1
     # время и страны — только если скачалась хоть одна страна. Раньше отметка ставилась и когда не скачалось ничего
     # (сеть или источник недоступны): due() сутки (LIST_MAX_AGE) отвечал «рано», и сбой повторялся только назавтра;
     # теперь фоновая проверка сторожа повторит его через час
     [ "$gok" -gt 0 ] && { date +%s > "$LD/geo.ts"; countries | tr '\n' ' ' > "$LD/geo.src"; }
     msg="$msg страны $(countries | tr 'a-z\n' 'A-Z '): $(wc -l < "$LD/geo.cidr");"
   fi
-  rm -rf "$tmp"
-  load
+  if ! load; then
+    event "ошибка применения ipset"
+    return 1
+  fi
   event "списки обновлены:${msg:- нечего}"
   [ $ok = 1 ]
-}
-load(){  # из кэша в ipset (наборы нужны, даже пустые: на них ссылаются правила guard.sh)
-  local n
-  ipset create $LIST_SET hash:net family inet maxelem 262144 -exist 2>/dev/null
-  ipset create $GEO_SET hash:net family inet maxelem 262144 -exist 2>/dev/null
-  if [ -s "$LD/blocked.cidr" ]; then n=$(load_set $LIST_SET "$LD/blocked.cidr") && say "· $LIST_SET: $n"; fi
-  if [ -s "$LD/geo.cidr" ]; then n=$(load_set $GEO_SET "$LD/geo.cidr") && say "· $GEO_SET: $n"; fi
-  return 0
-}
+)
+load() (  # из кэша в ipset (наборы нужны, даже пустые: на них ссылаются правила guard.sh)
+  local n rc=0
+  mkdir -p "$LD" || return 1
+  if command -v flock >/dev/null; then
+    exec 7>"$LD/.load.lock" || return 1
+    flock -w 10 7 || return 1
+  fi
+  set -o pipefail
+  ipset create $LIST_SET hash:net family inet maxelem 262144 -exist 2>/dev/null || rc=1
+  ipset create $GEO_SET hash:net family inet maxelem 262144 -exist 2>/dev/null || rc=1
+  if [ -s "$LD/blocked.cidr" ]; then
+    if n=$(load_set $LIST_SET "$LD/blocked.cidr"); then
+      say "· $LIST_SET: $n"
+    else
+      rm -f "$LD/blocked.ts"
+      rc=1
+    fi
+  fi
+  if [ -s "$LD/geo.cidr" ]; then
+    if n=$(load_set $GEO_SET "$LD/geo.cidr"); then
+      say "· $GEO_SET: $n"
+    else
+      rm -f "$LD/geo.ts"
+      rc=1
+    fi
+  fi
+  return "$rc"
+)
 # Списки только сужают то, что UniFi уже отправила в туннель. Если в UniFi маршруты PBR лишь по доменам и адресам
 # (правило с условием на адрес назначения), режимы ни на что не влияют: ifconfig.me и так идёт мимо туннеля.
 # Считаем правила UBIOS_PREROUTING_PBR, которые ставят метку нашего туннеля (основной и route.d) без условия на
@@ -152,22 +181,25 @@ due(){  # пора: кэша нет, он старше LIST_MAX_AGE или со�
   a=$(age $k); [ "$a" -lt 0 ] || [ "$a" -ge "$LIST_MAX_AGE" ] || [ "$(cat "$LD/$k.src" 2>/dev/null)" != "$(src $k)" ]
 }
 
-geo_file(){  # geo_file ФАЙЛ cc… — страны одним файлом; не скачалась — из кэша; код 1, если для какой-то нет ни того ни другого
+geo_file() (  # geo_file ФАЙЛ cc… — страны одним файлом; не скачалась — из кэша; код 1, если для какой-то нет ни того ни другого
   local out=$1 c n ok=0 tmp; shift
-  mkdir -p "$LD"; chmod 700 "$LD"; tmp=$(mktemp -d "$DD/.lists.XXXXXX")
-  : > "$tmp/all"
+  mkdir -p "$LD" && chmod 700 "$LD" || return 1
+  tmp=$(mktemp -d "$DD/.lists.XXXXXX") || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  set -o pipefail
+  : > "$tmp/all" || return 1
   for c in "$@"; do
     valid_cc "$c" || continue
     # shellcheck disable=SC2059
     if fetch "$(printf "$GEO_URL" "$c")" "$tmp/$c.raw"; then
-      clean "$tmp/$c.raw" > "$tmp/$c"; n=$(wc -l < "$tmp/$c")
+      clean "$tmp/$c.raw" > "$tmp/$c" || return 1; n=$(wc -l < "$tmp/$c")
       [ "$n" -ge "$MIN_GEO" ] && mv -f "$tmp/$c" "$LD/geo-$c.cidr"
     fi
-    if [ -s "$LD/geo-$c.cidr" ]; then cat "$LD/geo-$c.cidr" >> "$tmp/all"; else ok=1; say "✘ ${c^^}: адресов нет (не скачались)"; fi
+    if [ -s "$LD/geo-$c.cidr" ]; then cat "$LD/geo-$c.cidr" >> "$tmp/all" || return 1; else ok=1; say "✘ ${c^^}: адресов нет (не скачались)"; fi
   done
-  sort -u "$tmp/all" > "$out"; rm -rf "$tmp"
+  sort -u "$tmp/all" > "$out" || return 1
   return $ok
-}
+)
 
 case "${1:-status}" in
   update) update "${2:-}";;

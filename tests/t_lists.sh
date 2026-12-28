@@ -98,5 +98,13 @@ ipset create UBIOS4local_network hash:net
 ck "Kill Switch: маршрут «весь интернет» с флагом 0x10000 узнаётся (full = 2: он и route.d)" '[ "$("$L" full)" = 2 ]'
 ck "Kill Switch: флаг 0x10000 снимается с пакета и с метки соединения (метки — как без Kill Switch, DNS не отбрасывается)" 'cx | grep -q -- "-m mark --mark 0x6b0000/0x7f0000 -j CONNMARK --set-xmark 0x0/0x10000" && cx | grep -q -- "-m mark --mark 0x6b0000/0x7f0000 -j MARK --set-xmark 0x0/0x10000" && cx | grep -q -- "-m mark --mark 0x6d0000/0x7f0000 -j MARK --set-xmark 0x0/0x10000"'
 ck "Kill Switch: снятие флага — первым, до GeoIP; набор «локальные сети» не попадает в AWG_KEEP" '[ "$(cx | grep -n -- "0x6b0000/0x7f0000" | head -1 | cut -d: -f1)" -lt "$(cx | grep -n AWG_GEO | head -1 | cut -d: -f1)" ] && ! grep -q local_network "$STUB/ipset-AWG_KEEP"'
+cp "$STUB/ipset-AWG_GEO" "$T/before-swap"
+touch "$STUB/reject-swap-AWG_GEO"
+echo '9.9.9.9/32' >> "$DD/lists/geo.cidr"
+ck "ошибка swap не меняет живой набор, повтор разрешён" '! "$L" load && cmp -s "$T/before-swap" "$STUB/ipset-AWG_GEO" && [ ! -e "$STUB/ipset-AWG_GEO.new" ] && "$L" due'
+rm -f "$STUB/reject-swap-AWG_GEO"
+ck "повторная загрузка работает" '"$L" load && grep -qx "9.9.9.9/32" "$STUB/ipset-AWG_GEO"'
+printf '#!/bin/bash\nexit 1\n' > "$T/bin/mktemp"; chmod +x "$T/bin/mktemp"
+ck "отказ создания временной папки сохраняет результат" '! "$L" geo-file "$T/gkeep" ru && ! "$L" update && ! compgen -G "$DD/.lists.*"'
 echo "== lists: ошибок $fails"
 [ $fails = 0 ]

@@ -160,7 +160,7 @@ apply_xui(){  # apply_xui ТУННЕЛЬ "K=V…" [--trial] — 3x-ui и роу�
   python3 "$DD/web/panel.py" xui-obfs "$1" "$2" "${@:3}" 2>&1 | sed 's/^/    │ /'; return "${PIPESTATUS[0]}"
 }
 apply_server(){  # apply_server ТУННЕЛЬ VPS "K=V…" — согласованно, с откатом внутри vps.sh
-  local f; f=$(mktemp "$DD/.tune.XXXXXX")
+  local f; f=$(mktemp "$DD/.tune.XXXXXX") || return 1
   echo "$3" | tr ' ' '\n' | sed 's/=/ = /' > "$f"
   VPS_QUIET=1 VPS_NO_KEEP=1 "$DD/vps.sh" --vps "$2" obfs "$1" --file "$f" "${@:4}" 2>&1 | sed 's/^/    │ /'; local rc=${PIPESTATUS[0]}
   rm -f "$f"; return "$rc"
