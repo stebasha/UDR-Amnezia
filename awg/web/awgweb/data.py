@@ -317,16 +317,18 @@ def events(n=200):
     return out
 
 
-def stats_from_events(days=7, route=None):
+def stats_from_events(days=7, route=None, history=None, main=None):
     """Статистика основного маршрута или дополнительного (route=ID): события маршрутов идут с приставкой «маршрут ID: »
     и в статистику основного не входят."""
+    if history is None:
+        history = events(3000)
     if route:
         pre = "маршрут %s: " % route
-        ev = [dict(e, text=e["text"][len(pre):]) for e in events(3000) if e["text"].startswith(pre)]
+        ev = [dict(e, text=e["text"][len(pre):]) for e in history if e["text"].startswith(pre)]
         main = (parse_env_text(read_file(os.path.join(DD, "route.d", route + ".env"))).get("TUNNELS", "").split() or [""])[0]
     else:
-        ev = [e for e in events(3000) if not e["text"].startswith("маршрут ")]
-        main = tunnel_roles()[0]
+        ev = [e for e in history if not e["text"].startswith("маршрут ")]
+        main = main or tunnel_roles()[0]
     frm = now() - days * 86400
     cnt = collections.Counter(e["type"] for e in ev if e["t"] >= frm)
     off, on, st = 0, False, 0
@@ -351,11 +353,12 @@ def stats_from_events(days=7, route=None):
             "off_main_sec": off, "on_main_pct": round(100 - off * 100.0 / (days * 86400), 2)}
 
 
-def tunnel_info(t, e, st, active, hsm=None):
+def tunnel_info(t, e, st, active, hsm=None, roles=None, names=None):
     xr = is_xray(t, e)
     cp = os.path.join(XD, t + ".json") if xr else conf_path(t, e)
     text = "" if xr else read_file(cp)
-    hs = (hsm.get(t, -1) if hsm is not None else hs_age(t)) if link_exists(t) else -1
+    up = link_exists(t)
+    hs = (hsm.get(t, -1) if hsm is not None else hs_age(t)) if up else -1
     ep = conf_get(text, "Endpoint")
     xinfo = {}
     if xr:                      # VLESS (#42): сервер и протокол — из открытой части записи туннеля (без UUID)
@@ -363,10 +366,11 @@ def tunnel_info(t, e, st, active, hsm=None):
             xinfo = json.loads(read_file(os.path.join(XD, t + ".info")) or "{}")
         except ValueError:
             xinfo = {}
+        if not isinstance(xinfo, dict):
+            xinfo = {}
         ep = "%s:%s" % (xinfo.get("host", ""), xinfo.get("port", "")) if xinfo.get("host") else ""
-    main, backup = tunnel_roles(e)
+    main, backup = roles or tunnel_roles(e)
     role = "main" if t == main else ("backup" if t == backup else "extra")
-    up = link_exists(t)
     if not up:
         status = "down"
     elif hs == -2:
@@ -377,14 +381,18 @@ def tunnel_info(t, e, st, active, hsm=None):
         status = "active"
     else:
         status = "standby"
+    try:
+        mode = oct(os.stat(cp).st_mode & 0o777)[2:]
+    except OSError:
+        mode = ""
     return {
-        "name": t, "label": labels().get(t, ""), "role": role, "removable": role == "extra" and t in e.get("TUNNELS_EXTRA", "").split(),
+        "name": t, "label": (labels() if names is None else names).get(t, ""), "role": role, "removable": role == "extra" and t in e.get("TUNNELS_EXTRA", "").split(),
         "status": status, "exists": up,
         "handshake": hs, "endpoint": ep, "address": xinfo.get("addr", "") if xr else conf_get(text, "Address"),
         "mtu": read_file("%s/%s/mtu" % (SYSNET, t)).strip() or conf_get(text, "MTU"),
         "proto": ("VLESS" + (" · " + xinfo["security"].capitalize() if xinfo.get("security") not in (None, "", "none") else "")) if xr else proto_of(text),
         "kind": "vless" if xr else "awg", "server": xinfo.get("remark", "") if xr else "", "country": xinfo.get("country", "") if xr else "",
-        "conf": os.path.basename(cp), "conf_mode": oct(os.stat(cp).st_mode & 0o777)[2:] if os.path.exists(cp) else "",
+        "conf": os.path.basename(cp), "conf_mode": mode,
         "rx": sysnet(t, "rx_bytes"), "tx": sysnet(t, "tx_bytes"),
         "loss": st.get("LOSS_" + t, ""), "rtt": st.get("RTT_" + t, ""), "dns": st.get("DNS_" + t, ""), "qm": st.get("QMETH_" + t, ""),
         "active": t == active, "forced": st.get("FORCED", "") == t,
@@ -410,10 +418,14 @@ def overview():
     m = re.search(r"^default dev (awg\S+)", tb, re.M)
     active = m.group(1) if m else ""
     hsm = hs_all()
-    tl = [tunnel_info(t, e, st, active, hsm) for t in tunnels(e)]
+    # Карточки и подтверждение перестановки должны видеть одну версию awg-roles.
+    order = tunnel_order(e)
+    roles = tunnel_roles(e, order)
+    names = labels()
+    tl = [tunnel_info(t, e, st, active, hsm, roles, names) for t in tunnels(e, order)]
     for t in tl:
         t["recovering"] = recovery_active(t["name"])
-    main, backup = tunnel_roles(e)
+    main, backup = roles
     can_swap = bool(backup and main != backup and e.get("BACKUP") not in e.get("ROUTE_ONLY", "").split())
     sv = svc_states(SERVICES)
     fo = sv["awg-failover"]
@@ -448,8 +460,17 @@ def overview():
     if fo and upd.isdigit() and now() - int(upd) > 60:
         alerts.append(["warn", "Состояние сторожа не обновлялось %d с" % (now() - int(upd))])
     bkd = os.path.join(DD, "backups")
-    bk = [f for f in (os.listdir(bkd) if os.path.isdir(bkd) else []) if BK_RE.match(f)]
-    newest = max([os.stat(os.path.join(bkd, f)).st_mtime for f in bk] or [0])
+    newest = 0
+    try:
+        with os.scandir(bkd) as files:
+            for item in files:
+                if BK_RE.match(item.name):
+                    try:
+                        newest = max(newest, item.stat().st_mtime)
+                    except FileNotFoundError:  # ротация во время опроса
+                        continue
+    except FileNotFoundError:
+        pass
     if now() - newest > 30 * 86400:
         alerts.append(["info", "Резервной копии нет или ей больше 30 дней (Настройки → Резервные копии)"])
     hl = health_cached()
@@ -463,15 +484,16 @@ def overview():
         up = 0
     load = read_file("/proc/loadavg").split()[:3]
     mem = parse_meminfo()
+    history = events(3000)
     return {
         "host": socket.gethostname(), "version": read_file(os.path.join(DD, "VERSION")).strip() or VERSION, "panel": VERSION,
         "time": now(), "uptime": up, "load": load, "mem": mem, "level": level, "alerts": alerts,
         "active": active, "wan_fallback": fallback, "forced": st.get("FORCED", ""), "can_swap": can_swap,
-        "swap_order": tunnel_order(e) if can_swap else [], "tunnels": tl, "services": services,
+        "swap_order": order if can_swap else [], "tunnels": tl, "services": services,
         "pbr": {"table": table, "mark": e.get("MARK", ""), "rail": e.get("RAIL_IF", ""), "routes": tb.strip().splitlines(),
                 "killswitch": "blackhole" in tb, "subnets": e.get("EXTRA_SUBNETS", "")},
         "wan": {"if": wan, "ip": if_ipv4(wan) if wan else ""},
-        "stats": stats_from_events(7), "events": events(15)[::-1],
+        "stats": stats_from_events(7, history=history, main=main), "events": history[-15:][::-1],
         "features": {"guard": e.get("LEAK_GUARD") == "yes", "self": e.get("UI_FIX") == "yes",
                      "domains": bool(e.get("TUN_DOMAINS", "").strip()), "subnets": bool(e.get("EXTRA_SUBNETS", "").strip()),
                      "quality": e.get("QUALITY", "yes") == "yes"},
@@ -654,9 +676,9 @@ _HL_LOCK = threading.Lock()
 
 def health_cached(maxage=30):
     with _HL_LOCK:
-        if _HL["v"] is None or time.time() - _HL["t"] > maxage:
+        if _HL["v"] is None or time.monotonic() - _HL["t"] > maxage:
             _HL["v"] = system_health(cpu=SAMPLER.cpu if SAMPLER.is_alive() else None, hist=SAMPLER.sys_history())
-            _HL["t"] = time.time()
+            _HL["t"] = time.monotonic()
         return _HL["v"]
 
 

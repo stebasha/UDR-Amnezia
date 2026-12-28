@@ -271,16 +271,18 @@ def tunnel_order(e=None):
     return [t for t in saved if t in eligible] + [t for t in eligible if t not in saved]
 
 
-def tunnel_roles(e=None):
+def tunnel_roles(e=None, order=None):
     e = e or env()
-    order = tunnel_order(e)
+    if order is None:
+        order = tunnel_order(e)
     backup = e.get("BACKUP", "")
     return order[0], order[1] if backup and backup in order else ""
 
 
-def tunnels(e=None):
+def tunnels(e=None, order=None):
     e = e or env()
-    order = tunnel_order(e)
+    if order is None:
+        order = tunnel_order(e)
     # Отдельные маршруты остаются видны для управления профилями.
     configured = [e.get("BACKUP")] + e.get("TUNNELS_EXTRA", "").split()
     return order + [t for t in configured if t and t not in order]
@@ -407,8 +409,23 @@ def chk_age(t):
     return max(0, now() - ts) if ts else -1
 
 
+_HS_LOCK = threading.Lock()
+_HS_LAST = (0.0, {})
+
+
 def hs_all():
-    """Возраст handshake всех туннелей одним вызовом awg (у интерфейса с несколькими peer — самый свежий). → {имя: сек | -1}
+    """Панель, история и монитор делят один опрос только при одновременных запросах."""
+    global _HS_LAST
+    requested = time.monotonic()
+    with _HS_LOCK:
+        if _HS_LAST[0] <= requested:
+            result = _read_handshakes()
+            _HS_LAST = time.monotonic(), result
+        return _HS_LAST[1].copy()
+
+
+def _read_handshakes():
+    """Возраст handshake всех туннелей одним вызовом awg (у интерфейса с несколькими peer — самый свежий). → {имя: сек | -1 нет handshake | -2 таймаут}
     У туннелей VLESS (#42) — возраст последней успешной проверки сторожем."""
     rc, out = run([os.path.join(DD, "awg"), "show", "all", "latest-handshakes"], timeout=2)
     res = {t: chk_age(t) for t in xray_tunnels()}
@@ -545,7 +562,8 @@ def audit(user, ip, action, detail=""):
 
 def labels():
     try:
-        return json.loads(read_file(LABELS_F, "{}"))
+        values = json.loads(read_file(LABELS_F, "{}"))
+        return values if isinstance(values, dict) else {}
     except ValueError:
         return {}
 
