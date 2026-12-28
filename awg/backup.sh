@@ -47,7 +47,7 @@ decrypt(){ openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env
 
 list_files(){  # относительные пути, входящие в копию (пароль автокопии backup.pass не входит)
   ( cd "$DD" || exit 1
-    ls -1 awg.env awg-roles *.conf telegram.env hooks.env ha.env backup.env vps.env vps.d/*.env xui.json rail.conf *.service *.sh VERSION motd.orig events.log .panel .audit .installer .manifest .units 2>/dev/null
+    ls -1 awg.env awg-roles *.conf telegram.env hooks.env ha.env backup.env vps.env vps.d/*.env route.d/*.env xray/vless.json xray/awg*.json xray/awg*.info xray/awg*.server xui.json *.service *.sh VERSION motd.orig events.log .panel .audit .installer .manifest .units 2>/dev/null
     ls -1 web/users.json web/web.conf web/labels.json web/cert.pem web/key.pem web/tokens.json 2>/dev/null
     [ $BINS = 1 ] && ls -1 awg amneziawg-go 2>/dev/null )
 }
@@ -99,7 +99,14 @@ pack_copy(){
   local archive=$1
   local -a files
   shift
+  local member
+  for member in web vps.d route.d xray; do
+    [ ! -L "$DD/$member" ] || return 1
+  done
   mapfile -t files < <(list_files)
+  for member in "${files[@]}"; do
+    [ -f "$DD/$member" ] && [ ! -L "$DD/$member" ] || return 1
+  done
   ( cd "$DD" && tar czf "$archive" "$@" -- "${files[@]}" )
 }
 
@@ -238,7 +245,7 @@ case "$cmd" in
     listing=$(tar tzf "$tmp") && details=$(tar tvzf "$tmp") || exit 1
     echo "содержимое копии:"; printf '%s\n' "$listing" | sed 's/^/  /'
     # в копии только обычные файлы с именами из набора: ссылка или путь «../» записали бы файл вне $DD
-    bad=$( { awk 'substr($1,1,1) != "-"' <<< "$details"; grep -vE '^((web|vps\.d)/)?[A-Za-z0-9._][A-Za-z0-9._-]*$' <<< "$listing"; grep -E '(^|/)\.\.?(/|$)' <<< "$listing"; } | head -n3)
+    bad=$( { awk 'substr($1,1,1) != "-"' <<< "$details"; grep -vE '^(((web|vps\.d)/)?[A-Za-z0-9._][A-Za-z0-9._-]*|route\.d/[A-Za-z0-9_-]+\.env|xray/(vless\.json|awg[a-z0-9]{1,10}\.(json|info|server)))$' <<< "$listing"; grep -E '(^|/)\.\.?(/|$)' <<< "$listing"; } | head -n3)
     if [ -z "$listing" ] || [ -n "$bad" ]; then echo "копия отклонена: в ней не только файлы настроек"; exit 1; fi
     if [ "$cmd" = verify ]; then echo "копия читается, пароль верный"; exit 0; fi
     stage=$work/files
@@ -252,7 +259,7 @@ case "$cmd" in
         exit 1
       fi
       case "$member" in
-        *.conf|awg.env|telegram.env|hooks.env|ha.env|backup.env|vps.env)
+        *.conf|*.env|xray/*|web/*.json|web/key.pem|xui.json|awg-roles)
           chmod 600 -- "$stage/$member" || exit 1;;
         awg|amneziawg-go) BINS=1;;
       esac

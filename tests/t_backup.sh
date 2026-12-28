@@ -158,5 +158,11 @@ pre=$(find "$DD/backups" -maxdepth 1 -name 'pre-restore-*.tgz' -print -quit)
 ck "снапшот успешного восстановления содержит прежние настройки" '[ -n "$pre" ] && tar xOzf "$pre" awg.env | cmp -s - "$E/awg.env.before"'
 mkdir "$T/empty"
 ck "восстановление на чистой установке" 'DD="$T/empty" "$B" restore "$E/good.tgz" >/dev/null 2>&1 && grep -qx "MAIN=awgmain" "$T/empty/awg.env"'
+mkdir -p "$DD/route.d" "$DD/xray"
+echo 'TABLE=179' > "$DD/route.d/iot.env"
+echo 'rail' > "$DD/rail.conf"
+for part in vless.json awgalt1.json awgalt1.info awgalt1.server xray.log; do echo "$part" > "$DD/xray/$part"; done
+ck "копия содержит один rail.conf, без журнала Xray и пароля" '"$B" create --plain -o "$T/full.tgz" >/dev/null && [ "$(tar tzf "$T/full.tgz" | grep -cx rail.conf)" = 1 ] && ! tar tzf "$T/full.tgz" | grep -Eq "xray.log|backup.pass"'
+ck "восстановление маршрута и Xray" 'DD="$T/empty" "$B" restore "$T/full.tgz" >/dev/null && cmp "$DD/route.d/iot.env" "$T/empty/route.d/iot.env" && cmp "$DD/xray/vless.json" "$T/empty/xray/vless.json" && cmp "$DD/xray/awgalt1.info" "$T/empty/xray/awgalt1.info" && cmp "$DD/xray/awgalt1.server" "$T/empty/xray/awgalt1.server" && [ "$(stat -c %a "$T/empty/xray/awgalt1.json")" = 600 ]'
 echo "== backup: ошибок $fails"
 [ $fails = 0 ]
