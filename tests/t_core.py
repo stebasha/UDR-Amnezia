@@ -323,5 +323,14 @@ with patch.object(C.time, "monotonic", return_value=100):
 with patch.object(C.time, "monotonic", return_value=161):
     check("лимит API: окно истекло, неактивные адреса удалены",
           rate.allow("new", True) == 0 and list(rate.q) == ["new"])
+import awgweb.settings as settings
+C.write_secure(settings.BK_F, 'BK_AUTO="weekly"\n')
+C.write_secure(settings.BK_PASS_F, "previous-test-value\n")
+with patch.object(settings, "run", side_effect=[(1, ""), (0, "")]) as apply_timer:
+    result = settings.api_backup_auto_set(None, {"auto": "daily", "pass": "new-test-value"})
+    check("сбой таймера возвращает прежнее расписание и пароль",
+          not result["ok"] and apply_timer.call_count == 2 and
+          C.read_file(settings.BK_F) == 'BK_AUTO="weekly"\n' and
+          C.read_file(settings.BK_PASS_F) == "previous-test-value\n")
 print("core: %d ошибок" % len(FAILS))
 sys.exit(1 if FAILS else 0)

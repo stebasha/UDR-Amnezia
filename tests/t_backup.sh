@@ -92,6 +92,10 @@ ck "адрес с ; отклонён" '! "$B" ship "$f" >/dev/null 2>&1 && [ ! -
 conf weekly 7 no "" "$T/vps/bk" 14 no
 "$B" timer >/dev/null
 ck "timer: еженедельно, юниты в systemd" 'grep -q "^OnCalendar=Sun " "$SYSD/awg-backup.timer" && grep -q "^Persistent=true" "$SYSD/awg-backup.timer" && [ -f "$SYSD/awg-backup.service" ] && grep -q "enable --now awg-backup.timer" "$STUB/systemctl.log"'
+conf invalid 7 no "" "$T/vps/bk" 14 no
+ck "неверный режим не отключает таймер" '! "$B" timer >/dev/null && grep -q "^OnCalendar=Sun " "$SYSD/awg-backup.timer"'
+conf daily 7 no "" "$T/vps/bk" 14 no
+ck "ошибка systemd не принимается за успех" '! ( systemctl(){ return 1; }; export -f systemctl; "$B" timer >/dev/null )'
 conf no 7 no "" "$T/vps/bk" 14 no
 "$B" timer >/dev/null
 ck "timer: выключено — юниты убраны" '[ ! -e "$SYSD/awg-backup.timer" ] && [ ! -e "$SYSD/awg-backup.service" ]'
